@@ -1009,6 +1009,11 @@ def test_diff_items_says_when_the_pairing_is_a_guess():
     # a guess is never held up against what Live should have done
     assert te.unexpected_moves(te.PASTE, 8.0, 4.0, {"clips": diff}) == []
 
+    shifted = te.diff_items(before, [clip(0, "d", 8.0, 12.0), clip(0, "d", 12.0, 16.0)])
+    assert shifted["unchanged"] == 1
+    assert [m.get("ambiguous") for m in shifted["moved"]] == [True]
+    assert te.unexpected_moves(te.DELETE, 8.0, 4.0, {"clips": shifted}) == []
+
 
 def test_unexpected_moves_leaves_a_locator_exactly_at_the_edit_point_alone():
     cue = lambda t: {"name": "L", "start": t, "end": t}  # noqa: E731

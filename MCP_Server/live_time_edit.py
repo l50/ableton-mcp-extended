@@ -259,7 +259,8 @@ def diff_items(before: list[dict], after: list[dict]) -> dict[str, Any]:
     tracks = sorted({c.get("track_index", 0) for c in before + after})
     for track in tracks:
         mine = [c for c in before if c.get("track_index", 0) == track]
-        free = [c for c in after if c.get("track_index", 0) == track]
+        theirs = [c for c in after if c.get("track_index", 0) == track]
+        free = list(theirs)
         leftover = []
         for item in mine:
             length = item["end"] - item["start"]
@@ -274,7 +275,15 @@ def diff_items(before: list[dict], after: list[dict]) -> dict[str, Any]:
             best = min(same, key=lambda c: abs(c["start"] - item["start"]))
             free.remove(best)
             delta = best["start"] - item["start"]
-            ambiguous = len(same) > 1
+            ambiguous = any(
+                sum(
+                    1
+                    for c in items
+                    if c["name"] == item["name"] and _same(c["end"] - c["start"], length)
+                )
+                > 1
+                for items in (mine, theirs)
+            )
             pairs.append((item, best, ambiguous))
             if _same(delta, 0.0):
                 unchanged += 1
