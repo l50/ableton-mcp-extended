@@ -64,6 +64,7 @@ MAX_POINTS = 64
 MAX_SAMPLES = 256
 SAMPLE_CHUNK = 32
 MAX_LISTED = 256
+MAX_PARAMETER_STEPS = 512
 # A beat before the range start from which Option+Right lands on a breakpoint at the start.
 LEAD_IN = 1.0 / 64.0
 MAIN_ROW = "Main"
@@ -191,7 +192,8 @@ def resolve_target(track: Any, parameter: Any) -> Target:
             remote["device_index"] = int(device) - 1
         else:
             remote["device_name"] = device
-        return Target(remote, "device", "device", param)
+        # The lane is reached from the track's volume lane by stepping through its parameters.
+        return Target(remote, "device", "device", "Track Volume")
     raise ValueError(
         f"unknown parameter {parameter!r}: use 'volume', 'panning', 'send A', "
         "'<device>/<parameter>', or 'tempo' with track 'song'"
@@ -425,7 +427,6 @@ class _Run:
         self.ui_touched = False
         self.automation_changed = False
         self.edges: list[float] = []
-        self.selected_before: dict[str, Any] | None = None
 
     # -- small helpers
 
@@ -522,6 +523,13 @@ class _Run:
         if self.info.get("playing"):
             self.result["error"] = "Live is playing; stop playback first. Nothing was touched"
             return False
+        if self.target.scope == "device" and (self.info.get("same_name_on_track") or 1) > 1:
+            self.result["error"] = (
+                f"track '{self.info.get('track')}' has {self.info.get('same_name_on_track')} "
+                f"automatable parameters named '{self.info.get('parameter')}', and Live names a "
+                "lane by the parameter alone, so the lane cannot be told apart. Nothing was touched"
+            )
+            return False
         if self.info.get("automation_state") == 2:
             self.result["error"] = (
                 "this parameter's automation is overridden (Live plays a manual value, not the "
@@ -578,43 +586,46 @@ class _Run:
             self._step("automation mode", before=False, after=mode.get("after"))
             if mode.get("after") is not True:
                 raise AutomationError("Automation Mode did not turn on")
-        if self.target.scope == "device":
-            self.select_target_track()
+        device = self.target.scope == "device"
+        first_lane = (
+            lane_label("Track Volume", str(self.info.get("track"))) if device else self.lane()
+        )
         shown = self._ui(
             "ta_show_automation",
-            scope=self.target.scope,
+            scope="mixer" if device else self.target.scope,
             track=self.info.get("track"),
             control=self.control(),
         )
         self._step("show automation", control=self.control(), menu=shown.get("pressed"))
         seen = self._wait_until(
-            lambda: (lambda t: t if on_lane(t["selected_on"], self.lane()) else None)(self.title())
+            lambda: (lambda t: t if on_lane(t["selected_on"], first_lane) else None)(self.title())
         )
         if not seen:
             raise AutomationError(
-                f"Live did not select the lane '{self.lane()}' after Show Automation (the "
+                f"Live did not select the lane '{first_lane}' after Show Automation (the "
                 f"Arrangement title reads {self.title()['text']!r})"
             )
+        if device:
+            seen = self.step_to_parameter(seen)
         self._step("lane selected", title=seen["text"])
 
-    def select_target_track(self) -> None:
-        """Show the track's devices in the Device View: select the track, read it back."""
-        selector = {
-            k: v for k, v in self.target.remote.items() if k in ("track_index", "track_name")
-        }
-        reply = self.live.send_command("select_track", selector)
-        self.selected_before = reply.get("before")
-        want = str(self.info.get("track"))
-        seen = self._wait_until(
-            lambda: (lambda d: d if (d.get("selected_track") or {}).get("name") == want else None)(
-                self.describe()
-            )
+    def step_to_parameter(self, seen: dict[str, Any]) -> dict[str, Any]:
+        """From the track's volume lane, step the lane through the track's parameters
+        (Shift+Option+Down) until the title names the device parameter; refuse when the
+        steps come round to where they started."""
+        start = seen["selected_on"]
+        for _ in range(MAX_PARAMETER_STEPS):
+            if on_lane(seen["selected_on"], self.lane()):
+                return seen
+            self.focus_timeline()
+            self.key("next_parameter")
+            seen = self.title()
+            if seen["selected_on"] == start:
+                break
+        raise AutomationError(
+            f"stepping through the parameters of track '{self.info.get('track')}' never reached "
+            f"'{self.info.get('parameter')}'"
         )
-        if not seen:
-            raise AutomationError(
-                f"Live did not select the track '{want}', so its devices are not shown"
-            )
-        self._step("select track", track=want, before=(self.selected_before or {}).get("name"))
 
     # -- keyboard focus and selection
 
@@ -849,22 +860,6 @@ class _Run:
                     }
                 except Exception as e:
                     back["main_track_unfolded"] = {"restored": False, "error": str(e)}
-        if self.selected_before is not None:
-            ref = {k: v for k, v in self.selected_before.items() if k != "name"}
-            want_name = self.selected_before.get("name")
-            try:
-                self.live.send_command("select_track", ref)
-                self._wait_until(
-                    lambda: (self.describe().get("selected_track") or {}).get("name") == want_name
-                )
-                now = (self.describe().get("selected_track") or {}).get("name")
-                back["selected_track"] = {
-                    "before": want_name,
-                    "after": now,
-                    "restored": now == want_name,
-                }
-            except Exception as e:
-                back["selected_track"] = {"before": want_name, "restored": False, "error": str(e)}
         if self.playhead_before is not None:
             want = self.playhead_before
             try:
@@ -890,7 +885,6 @@ class _Run:
         problems = list(back.get("problems") or [])
         self.result["state_restored"] = back
         for key, label in (
-            ("selected_track", "the selected track"),
             ("automation_mode", "Automation Mode"),
             ("main_track_unfolded", "the Main track's fold"),
             ("playhead", "the playhead"),

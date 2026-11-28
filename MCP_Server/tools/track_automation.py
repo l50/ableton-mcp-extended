@@ -63,9 +63,10 @@ def set_track_automation(
     macOS only, and Live's UI is driven (keyboard and accessibility, no mouse
     clicks): Automation Mode is turned on, the parameter's lane is chosen with
     its control's context menu > Show Automation (for tempo, the Tempo field's;
-    for a device parameter, its control in the Device View: the track is
-    selected so its devices show there, and the track selected before is
-    selected again afterwards), each breakpoint is created at the insert marker
+    for a device parameter the track's volume lane is shown and stepped through
+    the track's parameters with Shift+Option+Down until Live names the
+    parameter, so a name two parameters on the track share is refused), each
+    breakpoint is created at the insert marker
     with Enter and its value typed into Live's value field. Refuses, touching
     nothing, in Key Map or MIDI Map mode, with a dialog open, while playing or
     recording, or when the parameter's automation is overridden (see

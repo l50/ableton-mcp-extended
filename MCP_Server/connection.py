@@ -74,7 +74,6 @@ MODIFYING_COMMANDS = (
     "set_track_monitoring",
     "set_tracks_state",
     "sample_automation",
-    "select_track",
 )
 
 

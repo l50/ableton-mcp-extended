@@ -88,7 +88,6 @@ def script():
     song.tracks = [track, twin]
     song.master_track = ns(name="Main", devices=[],
                            mixer_device=ns(volume=vol, panning=pan, sends=[], song_tempo=tempo))
-    song.view = types.SimpleNamespace(selected_track=track)
     obj = AbletonMCP.__new__(AbletonMCP)
     obj._song = song
     obj.log_message = MagicMock()
@@ -220,18 +219,16 @@ def test_sample_automation_puts_the_playhead_back_when_a_read_fails(script):
     assert script._song.current_song_time == 7.0
 
 
-def test_select_track_reports_the_previous_selection(script):
-    song = script._song
-    song.view = types.SimpleNamespace(selected_track=song.tracks[1])
-    song.return_tracks = [types.SimpleNamespace(name="A-Reverb")]
-    reply = command(script, "select_track", track_name="drums")
-    assert reply["status"] == "success", reply
-    assert reply["result"] == {"before": {"track_index": 1, "name": "Twin"}, "selected": "Drums"}
-    assert song.view.selected_track is song.tracks[0]
-    command(script, "select_track", return_track_index=0)
-    reply = command(script, "get_automation_parameter", song_tempo=True)
-    assert reply["result"]["selected_track"] == {"return_track_index": 0, "name": "A-Reverb"}
-    command(script, "select_track", main=True)
-    reply = command(script, "get_automation_parameter", song_tempo=True)
-    assert reply["result"]["selected_track"] == {"main": True, "name": "Main"}
-    assert "select_track" in remote.MAIN_THREAD_COMMANDS
+def test_get_automation_parameter_counts_parameters_sharing_the_name(script):
+    reply = command(script, "get_automation_parameter", track_index=0, device_index=0,
+                    parameter_name="Frequency")
+    assert reply["result"]["same_name_on_track"] == 1
+    track = script._song.tracks[0]
+    track.devices[1].parameters = [Param(script._song, "Frequency", 0.0, 1.0, lambda t: 0.0)]
+    reply = command(script, "get_automation_parameter", track_index=0, device_index=0,
+                    parameter_name="Frequency")
+    assert reply["result"]["same_name_on_track"] == 2
+    assert command(script, "get_automation_parameter", song_tempo=True)["result"]["same_name_on_track"] is None
+    track.mixer_device.track_activator = Param(script._song, "Speaker On", 0.0, 1.0, lambda t: 1.0)
+    reply = command(script, "get_automation_parameter", main=True, mixer="volume")
+    assert reply["result"]["same_name_on_track"] == 1

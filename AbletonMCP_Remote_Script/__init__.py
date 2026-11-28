@@ -44,7 +44,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_volume", "set_track_panning",
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
-    "sample_automation", "select_track",
+    "sample_automation",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -431,8 +431,6 @@ class AbletonMCP(ControlSurface):
                                             response_queue)
                             return
                         # Device modifying commands
-                        elif command_type == "select_track":
-                            result = self._select_track(params)
                         elif command_type == "sample_automation":
                             self._run_steps(self._sample_automation(params),
                                             response_queue)
@@ -4376,9 +4374,25 @@ class AbletonMCP(ControlSurface):
             "formatted": [[float(v), str(param.str_for_value(float(v)))] for v in values],
             "playhead": self._song.current_song_time,
             "playing": bool(self._song.is_playing),
-            "selected_track": self._selected_track_ref(),
+            "same_name_on_track": self._same_name_on_track(params, param),
         })
         return info
+
+    def _same_name_on_track(self, params, param):
+        """How many of the track's automatable parameters (mixer and every device) share
+        this parameter's name; None for the song tempo."""
+        if params.get("song_tempo"):
+            return None
+        track = self._song.master_track if params.get("main") else \
+            self._resolve_track(params, allow_returns=True)
+        mixer = track.mixer_device
+        pool = [mixer.volume, mixer.panning] + list(mixer.sends)
+        activator = getattr(mixer, "track_activator", None)
+        if activator is not None:
+            pool.append(activator)
+        for device in track.devices:
+            pool.extend(device.parameters)
+        return sum(1 for p in pool if (p.name or "") == (param.name or ""))
 
     def _sample_automation(self, params):
         """Read what an envelope plays at each beat, by moving the stopped playhead.
@@ -4429,29 +4443,3 @@ class AbletonMCP(ControlSurface):
             "playing": bool(self._song.is_playing),
         })
         return info
-
-    def _selected_track_ref(self):
-        """The selected track as a reference select_track takes back, with its name."""
-        selected = self._song.view.selected_track
-        for i, track in enumerate(self._song.tracks):
-            if track == selected:
-                return {"track_index": i, "name": track.name}
-        for i, track in enumerate(self._song.return_tracks):
-            if track == selected:
-                return {"return_track_index": i, "name": track.name}
-        return {"main": True, "name": getattr(selected, "name", "Main")}
-
-    def _select_track(self, params):
-        """Select a track (its devices then show in the Device View); report the one before.
-
-        params: main (true for the Main track) or a track as _resolve_track takes
-        it (returns allowed). Live applies the selection when the tick ends, so
-        read it back with get_automation_parameter's selected_track.
-        """
-        before = self._selected_track_ref()
-        if params.get("main"):
-            track = self._song.master_track
-        else:
-            track = self._resolve_track(params, allow_returns=True)
-        self._song.view.selected_track = track
-        return {"before": before, "selected": track.name}

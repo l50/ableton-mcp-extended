@@ -13,21 +13,23 @@ Ops (the Python side is live_track_automation.py):
 - ``ta_automation_mode`` {on?}: the Arrangement's Automation Mode switch,
   before and after (pressed only when ``on`` differs).
 - ``ta_show_automation`` {scope, track?, control}: open the context menu of a
-  control (the Tempo field, a mixer control in the track's mixer panel, or a
-  Device View control) and choose "Show Automation".
+  control (the Tempo field, or a mixer control in the track's mixer panel) and
+  choose "Show Automation".
 - ``ta_fold`` {row, on?}: a Track Headers row's fold state (AXDisclosing).
 - ``ta_focus``: the element that has keyboard focus.
 - ``ta_breakpoint_label``: the value label Live shows next to the selected
   breakpoint (an unfocused edit field in the Arrangement group).
 - ``ta_set_field`` {text}: set the focused edit field's text and read it back.
 - ``ta_key`` {key}: one key (enter, esc, up, down, delete, opt_left,
-  opt_right, digit) to Live, which must be frontmost.
+  opt_right, next_parameter = Shift+Option+Down, digit) to Live, which must
+  be frontmost.
 """
 
 AUTOMATION_JXA = r"""
 var TA_KEYS = {enter: [36, []], esc: [53, []], up: [126, []], down: [125, []],
                'delete': [51, []], opt_left: [123, ['option down']],
-               opt_right: [124, ['option down']]};
+               opt_right: [124, ['option down']],
+               next_parameter: [125, ['shift down', 'option down']]};
 function taArrangement(p) {
   var content = findMain(p);
   if (!content) return null;
@@ -84,13 +86,7 @@ function taShowMenuTargets(p, cmd) {
     });
     return {found: found.slice(0, 1), where: "the mixer panel of track '" + cmd.track + "'"};
   }
-  content.kids.forEach(function (g) {
-    if (String(uiName(g) || '').indexOf('Device') < 0 || String(uiName(g) || '').indexOf('Detail') < 0) return;
-    var all = safe(function () { return g.entireContents(); }, []);
-    for (var i = 0; i < all.length; i++)
-      if (uiDesc(all[i]) === cmd.control && uiRole(all[i]) !== 'AXStaticText') found.push(all[i]);
-  });
-  return {found: found, where: 'the Device View'};
+  return {error: 'unknown scope ' + cmd.scope};
 }
 function taMenuItems(p) {
   var items = [];

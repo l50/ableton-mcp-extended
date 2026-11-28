@@ -113,8 +113,9 @@ class AutomationWorld:
         self.sample_offset = 0.0    # a Remote Script read that is off by this (raw units)
         self.extra_labels = []      # more value labels than the selected breakpoint's
         self.clips = {}             # track name -> [(start, end)]: Option+Right also stops at their edges
-        self.selected_track = "Bass"  # the track whose devices the Device View shows
-        self.selection_sticks = True
+        self.same_name = 1          # parameters on the track sharing the target's name
+        # Shift+Option+Down steps a lane through these, in order, and wraps
+        self.cycle = [("Drums", "volume"), ("Drums", "panning"), ("Drums", "Filter/Frequency")]
         self.keys = []
         self.deleted_at_edge = []
 
@@ -221,6 +222,8 @@ class AutomationWorld:
                 self.lane = self.other_lane
         elif key == "down":
             pass
+        elif key == "next_parameter" and self.focus == "timeline" and self.lane in self.cycle:
+            self.lane = self.cycle[(self.cycle.index(self.lane) + 1) % len(self.cycle)]
         elif key == "digit":
             if self.focus == "timeline" and self.selected is not None and not self.no_field:
                 self.focus, self.field = "field", "0"
@@ -297,8 +300,10 @@ class FakeAutomationUI(FakeUI):
         w = self.world
         if w.show_automation_fails:
             return {"ok": False, "error": f"no control '{control}' in the mixer panel"}
+        if scope == "device":
+            return {"ok": False, "error": "the Device View is not used"}
         for key, p in w.params.items():
-            if scope == "device" and key[0] != w.selected_track:
+            if "/" in key[1]:
                 continue
             if p["control"] == control and (scope == "song" or key[0] == track):
                 w.lane = key
@@ -360,12 +365,6 @@ class FakeAutomationLive:
             return {"time": w.playhead}
         if name == "get_recording_status":
             return {"armed_tracks": []}
-        if name == "select_track":
-            before = {"track_index": TRACKS.index(w.selected_track), "name": w.selected_track}
-            track = params.get("track_name") or TRACKS[params["track_index"]]
-            if w.selection_sticks:
-                w.selected_track = track
-            return {"before": before, "selected": track}
         if name == "get_arrangement_info":
             names = TRACKS if params["track_index"] == -1 else [TRACKS[params["track_index"]]]
             return {"tracks": [{"name": n, "arrangement_clips": [
@@ -388,8 +387,7 @@ class FakeAutomationLive:
                               for v in params.get("values") or []],
                 "playhead": w.playhead,
                 "playing": w.playing,
-                "selected_track": {"track_index": TRACKS.index(w.selected_track),
-                                   "name": w.selected_track},
+                "same_name_on_track": None if key[0] == "Main" else w.same_name,
             }
         if name == "sample_automation":
             if w.playing:
