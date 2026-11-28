@@ -82,7 +82,8 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Read what Live's UI is doing with `get_ui_state`: Key Map and MIDI Map mode, open dialogs and their text, which view has focus, the transport, armed tracks and whether the Arrangement has a time selection.
     * Remove a leftover time selection with `clear_selection`, which uses a menu command (no click in a lane) and checks the transport afterwards.
     * Save the open Set with `save_set` (returns the path and the file's new modification time) or to a new file with `save_set_as`. They run only when called.
-    * Every tool that drives Live's UI (the export tools, `clear_selection`, `save_set`, `save_set_as`) checks the UI state first and refuses, clicking nothing, in Key Map or MIDI Map mode, with a dialog open, or while Live is playing or recording. See [UI state and safety](#ui-state-and-safety-macos).
+    * Edit time across every track with `insert_time`, `delete_time`, `cut_time`, `paste_time` and `duplicate_time`: Live's own Insert Silence, Delete Time, Cut Time, Paste Time and Duplicate Time, which move clips, locators, tempo and track automation together. See [Time edits](#time-edits-macos).
+    * Every tool that drives Live's UI (the export tools, `clear_selection`, `save_set`, `save_set_as`, the time-edit tools) checks the UI state first and refuses, clicking nothing, in Key Map or MIDI Map mode, with a dialog open, or while Live is playing or recording. See [UI state and safety](#ui-state-and-safety-macos).
 
 * **Voice & Audio Generation** 
     * Text-to-Speech Integration: Generate narration, vocal samples, or spoken elements through ElevenLabs MCP [included].
@@ -234,9 +235,21 @@ Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time sele
 
 `get_ui_state` reports and never refuses. Its `safe_to_drive` is false, with the reasons in `unsafe_reasons`, in Key Map or MIDI Map mode, with any dialog open (the Export dialog, the Save panel, "Save changes?", the crash-recovery prompt and Live's other prompts), while playing or recording, with Computer MIDI Keyboard on, or when something could not be read. A value accessibility cannot tell apart is `null`, never a guess: for example `time_selection.present` is `null` while a view other than the Arrangement has focus. After a crash Live shows a "Report a Crash" help panel in its Learn View; that is a view, not a dialog, so `get_ui_state` reports it as `crash_report_panel: true` without treating the UI as unsafe.
 
-`export_audio`, `export_video`, `clear_selection`, `save_set` and `save_set_as` all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
+`export_audio`, `export_video`, `clear_selection`, `save_set`, `save_set_as` and the time-edit tools (`insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`) all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
 
 `save_set` needs a Set that already has a file (use `save_set_as` for an untitled one), and Live only enables Save while the Set has unsaved changes. Live saves a never-saved Set into a `<name> Project` folder it creates, so `save_set_as` returns the real `path` and the `requested_path`.
+
+---
+
+## Time edits (macOS)
+
+`insert_time(beat, beats)`, `delete_time(start_beat, length_beats)`, `cut_time(start_beat, length_beats)`, `paste_time(beat)` and `duplicate_time(start_beat, length_beats)` run Live's own all-track commands (Create > Insert Silence, Edit > Delete Time, Cut Time, Paste Time, Duplicate Time). Positions are quarter-note beats from the start of the song on the sixteenth grid (multiples of 0.25). The edits are permanent: nothing here undoes, confirms or previews them.
+
+Live 12 has no selection field to type into, so the range is set with the Arrangement loop: the loop is set to the range through the Remote Script, Edit > Select Loop turns it into the time selection, and the selection is read back from the Arrangement Editor's accessibility title (for example `Timeline, 5 to 6, selected on 9 Tracks`, which gives the range to a sixteenth). `paste_time` places the insert marker with the playhead (Playback > Move Insert Marker To Playhead) and reads it back the same way. A range that Live does not show as asked for, a menu item that is missing or disabled (for example Paste Time with nothing on Live's clipboard), or an unsafe UI state refuses the call before anything is edited.
+
+After the edit the loop (on or off, start, length) and the playhead are put back exactly and read back, the time selection is cleared and the transport is checked, as for the other UI tools. Live shortens the song length when the loop moves in and then refuses a longer loop, so a loop that ran past the last content is walked back out in steps. A loop brace that Live itself moves with an edit is reported as it was seen (`loop.after_edit`) while the range loop is in use; the loop you had is restored as it was.
+
+Every reply lists the positions of all clips and locators before and after, read from Live, with what moved, changed, was removed or was added. Tempo and track automation move with the edit but cannot be read through the Remote Script, so they are not reported. If a step fails after the menu item was clicked, `error` says the arrangement was edited and `state_left` says what state Live was left in. `cut_time` and `paste_time` use Live's own clipboard, which holds one range at a time, never the macOS pasteboard.
 
 ---
 

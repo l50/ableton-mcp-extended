@@ -203,7 +203,41 @@ function uiState(p, cmd) {
   out.edit = editState(p);
   return out;
 }
+// A menu item by its exact name (a trailing "..." on either side is ignored):
+// whether it exists and is enabled, without clicking it.
+function menuItemState(p, menu, want) {
+  var items = safe(function () {
+    return p.menuBars[0].menuBarItems.byName(menu).menus[0].menuItems();
+  }, null);
+  if (items === null) return {ok: false, error: "the '" + menu + "' menu could not be read"};
+  var key = norm(want).replace(/\.\.\.$/, '');
+  for (var i = 0; i < items.length; i++) {
+    var n = safe(function () { return items[i].name(); }, '');
+    if (n && norm(n).replace(/\.\.\.$/, '') === key)
+      return {found: true, name: n, enabled: !!safe(function () { return items[i].enabled(); }, false)};
+  }
+  return {found: false};
+}
+// The Arrangement's "Arrangement Editor" element. Its title is Live's own
+// description of the cursor and the time selection ("Timeline, 5.2 to 6.1,
+// selected on 9 Tracks, ..."), the only place the selection range is readable.
+function arrangementEditor(p) {
+  var content = findMain(p);
+  if (!content) return {ok: false, error: "Live's set window could not be read"};
+  for (var i = 0; i < content.kids.length; i++) {
+    if (uiRole(content.kids[i]) !== 'AXGroup' || uiName(content.kids[i]) !== 'Arrangement') continue;
+    var kids = uiKids(content.kids[i]);
+    for (var j = 0; j < kids.length; j++)
+      if (uiDesc(kids[j]) === 'Arrangement Editor')
+        return {name: String(uiName(kids[j])),
+                value: String(safe(function () { return kids[j].value(); }, ''))};
+    return {ok: false, error: "the Arrangement shows no 'Arrangement Editor' element"};
+  }
+  return {ok: false, error: 'the Arrangement view is not showing'};
+}
 function dispatchUi(cmd, p) {
+  if (cmd.op === 'menu_item') return menuItemState(p, cmd.menu, cmd.item);
+  if (cmd.op === 'arrangement_editor') return arrangementEditor(p);
   if (cmd.op === 'stop_transport') {
     var content = findMain(p);
     if (!content) return {ok: false, error: "Live's set window could not be read"};
