@@ -252,6 +252,7 @@ function dispatchUi(cmd, p) {
     delay(0.4);
     return {pressed: 'Stop'};
   }
+  if (typeof dispatchAutomation === 'function') return dispatchAutomation(cmd, p);
   return undefined;
 }
 """

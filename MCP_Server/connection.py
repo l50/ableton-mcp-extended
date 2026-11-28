@@ -73,6 +73,7 @@ MODIFYING_COMMANDS = (
     "set_track_input",
     "set_track_monitoring",
     "set_tracks_state",
+    "sample_automation",
 )
 
 

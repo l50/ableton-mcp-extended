@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from MCP_Server import live_ui_state
+from MCP_Server import live_automation_jxa
 
 LIVE_BUNDLE_ID = "com.ableton.live"
 
@@ -909,6 +910,8 @@ function dispatch(cmd) {
 # The UI-state ops (Key/MIDI Map mode, dialogs, focus, selection) live with
 # their Python side in live_ui_state.py and share this script's helpers.
 JXA_DRIVER = _JXA_BASE + live_ui_state.UI_STATE_JXA
+# The arrangement-automation ops (live_automation_jxa.py) share both.
+JXA_DRIVER += live_automation_jxa.AUTOMATION_JXA
 
 
 _PERMISSION_HINT = (
