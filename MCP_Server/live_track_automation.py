@@ -744,8 +744,14 @@ class _Run:
             info = self.describe()
             next_one = float(info["playhead"])
             if next_one <= TIME_TOLERANCE:
+                self.place_marker(LEAD_IN)
+                self.focus_timeline()
+                self.key("opt_left")
+                back = self.describe()
+                if float(back["playhead"]) <= TIME_TOLERANCE:
+                    self._land(0.0, back, delete, found)
                 self.deselect()
-                return found  # no breakpoint after beat 0, and none at 0 can be told apart
+                return found
             self.key("opt_left")
             back = self.describe()
             if float(back["playhead"]) <= TIME_TOLERANCE:

@@ -369,6 +369,22 @@ def test_set_track_automation_clear_range_from_zero_reaches_a_breakpoint_at_zero
     assert [b for b, _ in world.envelopes[("Drums", "volume")]] == [4.0, 9.0]
 
 
+def test_track_automation_sole_breakpoint_at_beat_zero():
+    world = AutomationWorld()
+    result, ui, live = run_set(world, points=[[0, 2]])
+    assert result["ok"] is True, result.get("error")
+    assert [(b["beat"], b["value"]) for b in result["breakpoints"]] == [(0.0, 2.0)]
+
+    listed, _, _ = run_get(world, track="Drums", parameter="volume", start_beat=0, end_beat=4)
+    assert listed["ok"] is True, listed.get("error")
+    assert [(b["beat"], b["value"]) for b in listed["breakpoints"]] == [(0.0, 2.0)]
+
+    cleared, _, _ = run_set(world, points=[[4, -6]], clear_range=[0, 2])
+    assert cleared["ok"] is True, cleared.get("error")
+    assert [r["beat"] for r in cleared["cleared"]["removed"]] == [0.0]
+    assert [(b["beat"], b["value"]) for b in cleared["breakpoints"]] == [(4.0, -6.0)]
+
+
 def test_set_track_automation_clear_range_left_behind_is_refused():
     world = AutomationWorld(envelopes={("Drums", "volume"): [[10, db_raw(-12)]]})
     world.delete_ignored = True
