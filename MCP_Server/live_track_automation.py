@@ -13,7 +13,9 @@ and ``str_for_value`` gives Live's own text for any value. So:
 - Writing, clearing a range and listing breakpoints go through Live's own
   keyboard editing of automation (Live 12 manual, "Accessibility and Keyboard
   Navigation"): the lane is chosen with the control's context menu > Show
-  Automation; the insert marker is put on the beat with the playhead and
+  Automation (for a device parameter, stepped from the track's volume lane
+  with Shift+Option+Down); the insert marker is put on the beat with the
+  playhead and
   Playback > Move Insert Marker To Playhead; Enter creates (or selects) the
   breakpoint at the insert marker, typing a digit opens its value field, the
   field's text is set through accessibility and Return commits it. Option +
@@ -727,11 +729,12 @@ class _Run:
         """Breakpoints from start to end with Option+Right; each is deleted when asked.
 
         Each landing is read from Live: the playhead follows the insert marker
-        to the breakpoint, so its time is exact, and with the transport
-        stopped the parameter's value there is the breakpoint's value. The
+        to the breakpoint, so its time is exact, and its value comes from the
+        label Live shows next to the selected breakpoint (see ``_land``). The
         walk starts a little before ``start`` so a breakpoint exactly at the
         start is landed on; from beat 0 that is impossible, so a breakpoint at
-        0 is found by stepping to the next one and back with Option+Left.
+        0 is found by stepping to the next one (or from ``LEAD_IN`` when there
+        is none) and back with Option+Left.
         """
         found: list[dict[str, Any]] = []
         first = max(0.0, start - LEAD_IN)
