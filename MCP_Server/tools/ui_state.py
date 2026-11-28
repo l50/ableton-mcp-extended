@@ -35,9 +35,12 @@ def get_ui_state(ctx: Context) -> str:
 
     macOS only. Reads Live through accessibility (the app running this server
     needs Accessibility permission), plus the armed tracks from Live itself.
-    Use it before driving Live's UI: every tool that drives the UI calls the
-    same check (live_ui_state.require_safe_to_drive) and refuses when it says
-    the UI is unsafe.
+    Use it before driving Live's UI: the UI tools (export_audio, export_video,
+    clear_selection, save_set, save_set_as, insert_time, delete_time, cut_time,
+    paste_time, duplicate_time) call the same check and refuse when it says the
+    UI is unsafe.
+    set_track_automation, and get_track_automation when it lists breakpoints,
+    run the same check (live_ui_state.require_safe_to_drive).
 
     Returns JSON: {ok, running, frontmost, set: {window_title, path},
     key_map_mode, midi_map_mode, computer_midi_keyboard, crash_report_panel,
