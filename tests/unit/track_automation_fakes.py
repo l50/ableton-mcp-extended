@@ -113,6 +113,8 @@ class AutomationWorld:
         self.sample_offset = 0.0    # a Remote Script read that is off by this (raw units)
         self.extra_labels = []      # more value labels than the selected breakpoint's
         self.clips = {}             # track name -> [(start, end)]: Option+Right also stops at their edges
+        self.selected_track = "Bass"  # the track whose devices the Device View shows
+        self.selection_sticks = True
         self.keys = []
         self.deleted_at_edge = []
 
@@ -296,6 +298,8 @@ class FakeAutomationUI(FakeUI):
         if w.show_automation_fails:
             return {"ok": False, "error": f"no control '{control}' in the mixer panel"}
         for key, p in w.params.items():
+            if scope == "device" and key[0] != w.selected_track:
+                continue
             if p["control"] == control and (scope == "song" or key[0] == track):
                 w.lane = key
                 break
@@ -356,6 +360,12 @@ class FakeAutomationLive:
             return {"time": w.playhead}
         if name == "get_recording_status":
             return {"armed_tracks": []}
+        if name == "select_track":
+            before = {"track_index": TRACKS.index(w.selected_track), "name": w.selected_track}
+            track = params.get("track_name") or TRACKS[params["track_index"]]
+            if w.selection_sticks:
+                w.selected_track = track
+            return {"before": before, "selected": track}
         if name == "get_arrangement_info":
             names = TRACKS if params["track_index"] == -1 else [TRACKS[params["track_index"]]]
             return {"tracks": [{"name": n, "arrangement_clips": [
@@ -378,6 +388,8 @@ class FakeAutomationLive:
                               for v in params.get("values") or []],
                 "playhead": w.playhead,
                 "playing": w.playing,
+                "selected_track": {"track_index": TRACKS.index(w.selected_track),
+                                   "name": w.selected_track},
             }
         if name == "sample_automation":
             if w.playing:

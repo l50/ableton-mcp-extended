@@ -425,6 +425,7 @@ class _Run:
         self.ui_touched = False
         self.automation_changed = False
         self.edges: list[float] = []
+        self.selected_before: dict[str, Any] | None = None
 
     # -- small helpers
 
@@ -577,6 +578,8 @@ class _Run:
             self._step("automation mode", before=False, after=mode.get("after"))
             if mode.get("after") is not True:
                 raise AutomationError("Automation Mode did not turn on")
+        if self.target.scope == "device":
+            self.select_target_track()
         shown = self._ui(
             "ta_show_automation",
             scope=self.target.scope,
@@ -593,6 +596,25 @@ class _Run:
                 f"Arrangement title reads {self.title()['text']!r})"
             )
         self._step("lane selected", title=seen["text"])
+
+    def select_target_track(self) -> None:
+        """Show the track's devices in the Device View: select the track, read it back."""
+        selector = {
+            k: v for k, v in self.target.remote.items() if k in ("track_index", "track_name")
+        }
+        reply = self.live.send_command("select_track", selector)
+        self.selected_before = reply.get("before")
+        want = str(self.info.get("track"))
+        seen = self._wait_until(
+            lambda: (lambda d: d if (d.get("selected_track") or {}).get("name") == want else None)(
+                self.describe()
+            )
+        )
+        if not seen:
+            raise AutomationError(
+                f"Live did not select the track '{want}', so its devices are not shown"
+            )
+        self._step("select track", track=want, before=(self.selected_before or {}).get("name"))
 
     # -- keyboard focus and selection
 
@@ -827,6 +849,22 @@ class _Run:
                     }
                 except Exception as e:
                     back["main_track_unfolded"] = {"restored": False, "error": str(e)}
+        if self.selected_before is not None:
+            ref = {k: v for k, v in self.selected_before.items() if k != "name"}
+            want_name = self.selected_before.get("name")
+            try:
+                self.live.send_command("select_track", ref)
+                self._wait_until(
+                    lambda: (self.describe().get("selected_track") or {}).get("name") == want_name
+                )
+                now = (self.describe().get("selected_track") or {}).get("name")
+                back["selected_track"] = {
+                    "before": want_name,
+                    "after": now,
+                    "restored": now == want_name,
+                }
+            except Exception as e:
+                back["selected_track"] = {"before": want_name, "restored": False, "error": str(e)}
         if self.playhead_before is not None:
             want = self.playhead_before
             try:
@@ -852,6 +890,7 @@ class _Run:
         problems = list(back.get("problems") or [])
         self.result["state_restored"] = back
         for key, label in (
+            ("selected_track", "the selected track"),
             ("automation_mode", "Automation Mode"),
             ("main_track_unfolded", "the Main track's fold"),
             ("playhead", "the playhead"),

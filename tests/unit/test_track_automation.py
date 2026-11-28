@@ -798,3 +798,32 @@ def test_set_track_automation_marker_that_does_not_move_is_refused():
     result = ta.set_track_automation("Drums", "volume", [[8, 2]], driver=FakeAutomationUI(world),
                                      live=live, sleep=lambda s: None, timeout=0.0, interval=0.0)
     assert result["ok"] is False and "playhead did not move to beat 8" in result["error"]
+
+
+def test_device_parameter_selects_the_track_and_selects_the_previous_one_again():
+    world = AutomationWorld()
+    assert world.selected_track == "Bass"
+    result, ui, live = run_set(world, parameter="Filter/Frequency", points=[[4, 25.0]])
+    assert result["ok"] is True, result.get("error")
+    assert ("select_track", {"track_name": "Drums"}) in live.calls
+    assert ("select_track", {"track_index": 1}) in live.calls
+    assert world.selected_track == "Bass"
+    assert result["state_restored"]["selected_track"] == {
+        "before": "Bass", "after": "Bass", "restored": True}
+
+
+def test_device_parameter_refuses_when_the_track_does_not_get_selected():
+    world = AutomationWorld()
+    world.selection_sticks = False
+    result, ui, live = run_set(world, parameter="Filter/Frequency", points=[[4, 25.0]])
+    assert result["ok"] is False
+    assert "did not select the track 'Drums'" in result["error"]
+    assert not [c for c in ui.calls if c["op"] == "ta_show_automation"]
+
+
+def test_mixer_parameter_does_not_change_the_selected_track():
+    world = AutomationWorld()
+    result, ui, live = run_set(world)
+    assert result["ok"] is True
+    assert "select_track" not in live.commands()
+    assert "selected_track" not in result["state_restored"]
