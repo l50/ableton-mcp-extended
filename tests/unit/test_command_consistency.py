@@ -62,6 +62,8 @@ _TOOL_ARGS = {
     "set_track_monitoring": {"track_index": 1, "state": "in"},
     "get_track_routing_options": {"track_index": 1},
     "set_tracks_state": {"changes": [{"track_index": 1, "mute": True}]},
+    # Values at beats: Remote Script reads only (the UI is used only for breakpoints).
+    "get_track_automation": {"track": 1, "parameter": "volume", "beats": [1.0]},
     # The recorded reply has no arrangement clips, which stops the export
     # after it has read the Arrangement and before any UI scripting.
     "export_audio": {"output_path": os.path.join(tempfile.gettempdir(), "mcp-consistency.wav"),
@@ -73,7 +75,8 @@ _TOOL_ARGS = {
 # Tools that drive Live's UI and send no Remote Script command. They are
 # never run here: they would reach for osascript, so they have their own tests.
 _UI_ONLY_TOOLS = {"get_ui_state", "clear_selection", "save_set", "save_set_as",
-                  "insert_time", "delete_time", "cut_time", "paste_time", "duplicate_time"}
+                  "insert_time", "delete_time", "cut_time", "paste_time", "duplicate_time",
+                  "set_track_automation"}
 
 # Read commands whose names do not start with "get_".
 _NON_GET_READS = {"list_tracks"}

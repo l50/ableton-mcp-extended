@@ -14,6 +14,7 @@ from MCP_Server.tools import (
     session,
     take_lanes,
     time_edit,
+    track_automation,
     tracks,
     ui_state,
 )
@@ -31,4 +32,5 @@ TOOL_MODULES = (
     ui_state,
     save,
     time_edit,
+    track_automation,
 )

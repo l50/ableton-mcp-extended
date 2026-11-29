@@ -333,7 +333,7 @@ Add AI voice generation to your workflow:
 <details>
 <summary><strong>🍎 export_audio / export_video say "macOS blocked UI scripting"</strong></summary>
 
-The macOS UI tools (`export_audio`, `export_video`, `get_ui_state`, `clear_selection`, `save_set`, `save_set_as`, `insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`) drive Live through macOS UI scripting, which needs permissions the Remote Script tools don't.
+The macOS UI tools (see [UI state and safety](README.md#ui-state-and-safety-macos)) drive Live through macOS UI scripting, which needs permissions the Remote Script tools don't.
 
 **Solutions:**
 1. System Settings > Privacy & Security > **Accessibility**: turn on the app that runs the MCP server (Claude, Terminal, Cursor, ...)

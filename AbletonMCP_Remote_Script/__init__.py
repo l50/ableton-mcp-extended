@@ -44,6 +44,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_volume", "set_track_panning",
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
+    "sample_automation",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -57,6 +58,11 @@ STAGING_GAP_BEATS = 16.0
 MAX_ARRANGEMENT_TIME = 1576800.0
 # Live's fastest tempo; it bounds how many beats an unwarped region can span.
 MAX_TEMPO_BPM = 999.0
+# Automation reads: beats per sample_automation call (each costs a main-thread
+# tick or more, and a main-thread command must answer within 10 s) and values
+# per get_automation_parameter call.
+AUTOMATION_MAX_SAMPLES = 32
+AUTOMATION_MAX_FORMAT_VALUES = 512
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -425,6 +431,10 @@ class AbletonMCP(ControlSurface):
                                             response_queue)
                             return
                         # Device modifying commands
+                        elif command_type == "sample_automation":
+                            self._run_steps(self._sample_automation(params),
+                                            response_queue)
+                            return
                         elif command_type == "set_device_parameter":
                             ti = params.get("track_index", 0)
                             di = params.get("device_index", 0)
@@ -532,6 +542,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_arrangement_info(track_index)
             elif command_type == "get_cue_points":
                 response["result"] = self._get_cue_points()
+            elif command_type == "get_automation_parameter":
+                response["result"] = self._get_automation_parameter(params)
             elif command_type == "get_arrangement_clip_notes":
                 response["result"] = self._get_arrangement_clip_notes(params)
             # Device read-only commands
@@ -4259,3 +4271,175 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error getting browser items at path: {0}".format(str(e)))
             self.log_message(traceback.format_exc())
             raise
+
+    # Arrangement (track) automation: reading what the envelope plays
+
+    def _automation_target(self, params):
+        """The DeviceParameter an automation command addresses, with labels.
+
+        params: song_tempo (true for the song tempo), or main (true for the
+        Main track) or a track as _resolve_track takes it (returns allowed);
+        then mixer ("volume", "panning" or "send" with send_index) or a
+        device (device_index, or device_name: case-insensitive exact, must be
+        unique) with parameter_name (case-insensitive exact, must be unique)
+        or parameter_index. Returns (parameter, info).
+        """
+        if params.get("song_tempo"):
+            param = self._song.master_track.mixer_device.song_tempo
+            return param, {"track": "Main", "device": "Mixer", "parameter": param.name}
+        if params.get("main"):
+            track = self._song.master_track
+        else:
+            track = self._resolve_track(params, allow_returns=True)
+        mixer_kind = params.get("mixer")
+        if mixer_kind is not None:
+            mixer = track.mixer_device
+            if mixer_kind == "volume":
+                param = mixer.volume
+            elif mixer_kind == "panning":
+                param = mixer.panning
+            elif mixer_kind == "send":
+                sends = list(mixer.sends)
+                index = int(params.get("send_index", -1))
+                if index < 0 or index >= len(sends):
+                    raise IndexError("send_index {0} is out of range: track '{1}' has {2} "
+                                     "send(s)".format(index, track.name, len(sends)))
+                param = sends[index]
+            else:
+                raise ValueError("mixer must be 'volume', 'panning' or 'send' (got {0!r})".format(
+                    mixer_kind))
+            return param, {"track": track.name, "device": "Mixer", "parameter": param.name}
+        devices = list(track.devices)
+        index = params.get("device_index")
+        device_name = params.get("device_name")
+        if device_name is not None:
+            named = [d for d in devices if (d.name or "").lower() == str(device_name).lower()]
+            if not named:
+                raise ValueError("Track '{0}' has no device named '{1}'. Devices: {2}".format(
+                    track.name, device_name, ", ".join("'{0}'".format(d.name) for d in devices)
+                    or "(none)"))
+            if len(named) > 1:
+                raise ValueError("Track '{0}' has {1} devices named '{2}'; give its "
+                                 "device_index".format(track.name, len(named), device_name))
+            device = named[0]
+        elif index is None:
+            raise ValueError("Give mixer, device_index or device_name for the parameter")
+        else:
+            index = int(index)
+            if index < 0 or index >= len(devices):
+                raise IndexError("device_index {0} is out of range: track '{1}' has {2} "
+                                 "device(s)".format(index, track.name, len(devices)))
+            device = devices[index]
+        plist = list(device.parameters)
+        name = params.get("parameter_name")
+        if name is not None:
+            found = [p for p in plist if (p.name or "").lower() == str(name).lower()]
+            if not found:
+                raise ValueError("Device '{0}' has no parameter named '{1}'. Parameters: {2}".format(
+                    device.name, name, ", ".join("'{0}'".format(p.name) for p in plist)))
+            if len(found) > 1:
+                raise ValueError("Device '{0}' has {1} parameters named '{2}'; use "
+                                 "parameter_index".format(device.name, len(found), name))
+            param = found[0]
+        else:
+            pindex = int(params.get("parameter_index", -1))
+            if pindex < 0 or pindex >= len(plist):
+                raise IndexError("parameter_index {0} is out of range: device '{1}' has {2} "
+                                 "parameter(s)".format(pindex, device.name, len(plist)))
+            param = plist[pindex]
+        return param, {"track": track.name, "device": device.name, "parameter": param.name}
+
+    def _get_automation_parameter(self, params):
+        """Describe an automatable parameter and format values the way Live shows them.
+
+        Read-only. The reply holds the parameter's range, current value, Live's
+        own text for it, its automation state (0 none, 1 playing, 2
+        overridden) and, for each number in params["values"], Live's text for
+        that value (str_for_value), so a caller converts through Live itself.
+        It also reports the playhead (with the transport stopped, the value
+        is what the envelope plays there).
+        """
+        param, info = self._automation_target(params)
+        values = params.get("values") or []
+        if len(values) > AUTOMATION_MAX_FORMAT_VALUES:
+            raise ValueError("At most {0} values can be formatted at once (got {1})".format(
+                AUTOMATION_MAX_FORMAT_VALUES, len(values)))
+        info.update({
+            "min": param.min,
+            "max": param.max,
+            "value": param.value,
+            "display": str(param.str_for_value(param.value)),
+            "automation_state": int(param.automation_state),
+            "is_quantized": bool(param.is_quantized),
+            "formatted": [[float(v), str(param.str_for_value(float(v)))] for v in values],
+            "playhead": self._song.current_song_time,
+            "playing": bool(self._song.is_playing),
+            "same_name_on_track": self._same_name_on_track(params, param),
+        })
+        return info
+
+    def _same_name_on_track(self, params, param):
+        """How many of the track's automatable parameters (mixer and every device) share
+        this parameter's name; None for the song tempo."""
+        if params.get("song_tempo"):
+            return None
+        track = self._song.master_track if params.get("main") else \
+            self._resolve_track(params, allow_returns=True)
+        mixer = track.mixer_device
+        pool = [mixer.volume, mixer.panning] + list(mixer.sends)
+        activator = getattr(mixer, "track_activator", None)
+        if activator is not None:
+            pool.append(activator)
+        for device in track.devices:
+            pool.extend(device.parameters)
+        return sum(1 for p in pool if (p.name or "") == (param.name or ""))
+
+    def _sample_automation(self, params):
+        """Read what an envelope plays at each beat, by moving the stopped playhead.
+
+        A stepped handler (see _run_steps). Live's API has no access to
+        arrangement envelopes, but with the transport stopped a parameter
+        follows its automation when the playhead moves. For each beat the
+        playhead is set, Live is given settle_ticks ticks to apply it, and the
+        parameter's value and Live's text for it are read. The playhead is
+        put back where it was and read back. Refused while Live is playing.
+        """
+        param, info = self._automation_target(params)
+        beats = [float(b) for b in (params.get("beats") or [])]
+        if not beats:
+            raise ValueError("Give at least one beat to sample")
+        if len(beats) > AUTOMATION_MAX_SAMPLES:
+            raise ValueError("At most {0} beats can be sampled at once (got {1})".format(
+                AUTOMATION_MAX_SAMPLES, len(beats)))
+        if any(b < 0 for b in beats):
+            raise ValueError("Beats must be >= 0")
+        settle = max(1, int(params.get("settle_ticks", 1)))
+        if self._song.is_playing:
+            raise ValueError("Live is playing; stop playback before reading automation")
+        was = self._song.current_song_time
+        samples = []
+        try:
+            for beat in beats:
+                self._song.current_song_time = beat
+                for _ in range(settle):
+                    yield
+                value = param.value
+                samples.append({
+                    "beat": beat,
+                    "playhead": self._song.current_song_time,
+                    "value": value,
+                    "display": str(param.str_for_value(value)),
+                })
+        except Exception:
+            self._song.current_song_time = was  # a failed read still puts the playhead back
+            raise
+        self._song.current_song_time = was
+        yield
+        info.update({
+            "samples": samples,
+            "automation_state": int(param.automation_state),
+            "playhead_before": was,
+            "playhead_after": self._song.current_song_time,
+            "playing": bool(self._song.is_playing),
+        })
+        return info
