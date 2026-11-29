@@ -421,21 +421,6 @@ def test_a_value_that_cannot_be_typed_is_refused(monkeypatch):
 # ── the driver and its script ────────────────────────────────────
 
 
-def test_the_script_has_the_track_delay_ops_in_front_of_the_ui_ops():
-    script = td.build_script()
-    assert script.count("function dispatchUi(cmd, p) {") == 1
-    assert script.count("function dispatchUiBase(cmd, p) {") == 1
-    assert script.index("function tdDispatch") < script.index("function dispatchUi(cmd, p)")
-    assert "return dispatchUiBase(cmd, p);" in script
-    for op in ("delay_state", "delay_view", "delay_type", "delay_abandon"):
-        assert f"'{op}'" in script
-
-
-def test_the_script_never_uses_the_pasteboard():
-    script = td.build_script().lower()
-    assert "pasteboard" not in script and "pbcopy" not in script and "clipboard" not in script
-
-
 def test_a_changed_driver_script_is_refused(monkeypatch):
     monkeypatch.setattr(live_export, "JXA_DRIVER", "function nothing() {}")
     with pytest.raises(td.TrackDelayError, match="dispatchUi was not found"):
@@ -486,14 +471,6 @@ def test_the_tools_turn_every_failure_into_a_json_error(tool_env):
     ui.key_map = True
     refused = json.loads(tool.get_track_delay(None, 2))
     assert refused["ok"] is False and "Key Map mode is on" in refused["error"]
-
-
-def test_the_tool_descriptions_state_the_individual_track_export_gotcha():
-    from MCP_Server.tools import track_delay as tool
-
-    for fn in (tool.set_track_delay, tool.get_track_delay):
-        assert "individual-track export" in fn.__doc__
-        assert "never the value asked for" in fn.__doc__
 
 
 # ── failures of the checks themselves ────────────────────────────

@@ -372,3 +372,9 @@ def test_abandon_reports_a_field_that_stayed_open():
     reply = drive("delay_abandon", world(start_edit="strip-Bass", esc_ignored=True),
                   track_name="Bass", occurrence=0)
     assert reply["editing"] is True
+
+
+def test_base_ui_ops_fall_through_from_track_delay_dispatch():
+    reply = drive("stop_transport", world())
+    assert reply["ok"] is True and reply["pressed"] == "Stop"
+    assert reply["_log"]["pressed"] == ["Stop"]
