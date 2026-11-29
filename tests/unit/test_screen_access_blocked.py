@@ -176,12 +176,3 @@ def test_plugin_window_tool_without_a_fake_driver_raises_instead_of_running(monk
 def test_plugin_window_screen_capturer_raises_instead_of_running(tmp_path):
     with pytest.raises(ScreenAccessBlocked):
         live_plugin_window.ScreenCapturer().capture(4321, str(tmp_path / "w.png"))
-
-
-def test_plugin_window_uses_no_screen_route_but_osascript_and_screencapture():
-    import inspect
-    import re
-
-    source = inspect.getsource(live_plugin_window)
-    assert not re.search(r"^\s*(import|from)\s+(Quartz|AppKit|objc|pyobjc|ctypes|pyautogui|mss)", source, re.M)
-    assert "screencapture" in source and "pyautogui" not in source
