@@ -76,7 +76,7 @@ _TOOL_ARGS = {
 # never run here: they would reach for osascript, so they have their own tests.
 _UI_ONLY_TOOLS = {"get_ui_state", "clear_selection", "save_set", "save_set_as",
                   "insert_time", "delete_time", "cut_time", "paste_time", "duplicate_time",
-                  "set_track_automation"}
+                  "set_track_automation", "get_track_delay", "set_track_delay"}
 
 # Read commands whose names do not start with "get_".
 _NON_GET_READS = {"list_tracks"}
