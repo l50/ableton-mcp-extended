@@ -333,7 +333,7 @@ Add AI voice generation to your workflow:
 <details>
 <summary><strong>🍎 export_audio / export_video say "macOS blocked UI scripting"</strong></summary>
 
-The macOS UI tools (see [UI state and safety](README.md#ui-state-and-safety-macos)) drive Live through macOS UI scripting, which needs permissions the Remote Script tools don't.
+The macOS UI tools (see [UI state and safety](README.md#ui-state-and-safety-macos)) drive Live through macOS UI scripting (this includes `get_track_delay` and `set_track_delay`, which type into the mixer's Track Delay field), which needs permissions the Remote Script tools don't.
 
 **Solutions:**
 1. System Settings > Privacy & Security > **Accessibility**: turn on the app that runs the MCP server (Claude, Terminal, Cursor, ...)

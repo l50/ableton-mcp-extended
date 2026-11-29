@@ -30,20 +30,23 @@ def _run(action: str, call: Callable[..., dict[str, Any]], *args: Any) -> str:
 
 
 _REPLY = """
-    macOS only. Drives the mixer's Track Delay field through accessibility.
-    Refuses, clicking nothing, in Key Map or MIDI Map mode, with a dialog open,
-    or while Live is playing or recording (see get_ui_state). The field can be
-    hidden (the mixer or its Track Delay section is not showing) and can show
-    milliseconds or samples: whatever is changed to reach it (the mixer, the
-    section, the unit) is put back afterwards and read back. A number with no
-    unit in the field is never read as milliseconds.
+    macOS only. Drives the mixer's Track Delay field through accessibility (Live's
+    script API has no Track Delay). Refuses, clicking nothing, in Key Map or MIDI
+    Map mode, with a dialog open, or while Live is playing or recording (see
+    get_ui_state). The field is hidden until the mixer's Track Options section is
+    on, and a track can show milliseconds or samples: whatever is changed to
+    reach the field (the mixer, the section, the unit) is put back afterwards and
+    read back, and so is keyboard focus. A sample count is never read as
+    milliseconds. Returns and the master track are not addressed.
 
     Returns JSON: {ok, tool, track: {number, name}, delay_ms, shown_text,
-    unit_shown, view: {before, changed, restored}, edit_field_open,
-    selection_cleared, transport_unchanged, clean, warnings, steps, error?}.
-    delay_ms is the value Live shows, never the value asked for. Track Delay is
-    not applied to an individual-track export: to hear or measure it, render
-    the Main output (export_audio with rendered_track "main").
+    unit_shown, view: {before, changed, restored}, focus: {before, after,
+    restored}, edit_field_open, selection_cleared, transport_unchanged, clean,
+    warnings, steps, error?} and, for a write, requested_ms, delay_before_ms,
+    changed and tolerance_ms. delay_ms is the value Live shows (to 32-bit float
+    precision), shown_text its text (two decimals), never the value asked for.
+    Track Delay is not applied to an individual-track export: to hear or measure
+    it, render the Main output (export_audio with rendered_track "main").
 """
 
 
@@ -75,6 +78,7 @@ def set_track_delay(ctx: Context, track: int | str, ms: float) -> str:
 
     Parameters:
     - track: Track number (1-based, groups included) or track name (exact, any case).
-    - ms: Delay in milliseconds, negative to play earlier.
+    - ms: Delay in milliseconds, negative to play earlier. Live accepts -1000 to 1000 and
+      keeps the value as a 32-bit float; the tool refuses anything outside the range.
     """
     return _run("setting Track Delay", live_track_delay.set_track_delay, track, ms)
