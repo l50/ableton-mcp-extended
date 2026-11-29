@@ -73,7 +73,8 @@ _TOOL_ARGS = {
 # Tools that drive Live's UI and send no Remote Script command. They are
 # never run here: they would reach for osascript, so they have their own tests.
 _UI_ONLY_TOOLS = {"get_ui_state", "clear_selection", "save_set", "save_set_as",
-                  "insert_time", "delete_time", "cut_time", "paste_time", "duplicate_time"}
+                  "insert_time", "delete_time", "cut_time", "paste_time", "duplicate_time",
+                  "get_track_delay", "set_track_delay"}
 
 # Read commands whose names do not start with "get_".
 _NON_GET_READS = {"list_tracks"}
