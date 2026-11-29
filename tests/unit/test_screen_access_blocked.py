@@ -19,7 +19,14 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from MCP_Server import connection, live_export, live_save, live_ui_state, tools  # noqa: E402
+from MCP_Server import (  # noqa: E402
+    connection,
+    live_export,
+    live_plugin_window,
+    live_save,
+    live_ui_state,
+    tools,
+)
 from tests.conftest import ScreenAccessBlocked, launches_screen_tool  # noqa: E402
 
 CTX = MagicMock()
@@ -134,3 +141,38 @@ def test_every_ui_tool_without_a_fake_driver_raises_instead_of_running(
     with patch.object(connection, "get_ableton_connection", return_value=conn):
         with pytest.raises(ScreenAccessBlocked):
             tool(CTX, **kwargs)
+
+
+# ── plug-in window capture: its routes to the screen are osascript and screencapture ──
+
+
+def _plugin_window_socket():
+    """A stand-in socket that makes the tool reach the guard, which needs osascript."""
+    conn = MagicMock()
+
+    def send(name, params=None):
+        if name == "get_track_info":
+            return {"name": "Gtr", "devices": [{"name": "Amp", "class_name": "PluginDevice"}]}
+        if name == "list_tracks":
+            return {"tracks": [{"index": 0, "name": "Gtr"}]}
+        return {}
+
+    conn.send_command.side_effect = send
+    return conn
+
+
+def test_plugin_window_without_a_fake_driver_raises_instead_of_running():
+    with pytest.raises(ScreenAccessBlocked):
+        live_plugin_window.capture_device_window(0, 0, live=_plugin_window_socket())
+
+
+def test_plugin_window_tool_without_a_fake_driver_raises_instead_of_running(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with patch.object(connection, "get_ableton_connection", return_value=_plugin_window_socket()):
+        with pytest.raises(ScreenAccessBlocked):
+            tools.plugin_window.capture_device_window(CTX, 0, 0)
+
+
+def test_plugin_window_screen_capturer_raises_instead_of_running(tmp_path):
+    with pytest.raises(ScreenAccessBlocked):
+        live_plugin_window.ScreenCapturer().capture(4321, str(tmp_path / "w.png"))

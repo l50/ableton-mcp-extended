@@ -338,8 +338,9 @@ The macOS UI tools (see [UI state and safety](README.md#ui-state-and-safety-maco
 **Solutions:**
 1. System Settings > Privacy & Security > **Accessibility**: turn on the app that runs the MCP server (Claude, Terminal, Cursor, ...)
 2. System Settings > Privacy & Security > **Automation**: allow that app to control **System Events**
-3. Restart the app after changing either setting
-4. Close any dialog open in Live, and keep your hands off the mouse and keyboard while an export runs
+3. For `capture_device_window`, also turn on **Screen & System Audio Recording** (Screen Recording) for the same app
+4. Restart the app after changing these settings
+5. Close any dialog open in Live, and keep your hands off the mouse and keyboard while an export runs
 </details>
 
 ### 🔧 Advanced Troubleshooting

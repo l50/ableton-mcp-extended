@@ -9,6 +9,7 @@ from MCP_Server.tools import (
     clips,
     devices,
     export,
+    plugin_window,
     recording,
     save,
     session,
@@ -35,4 +36,5 @@ TOOL_MODULES = (
     time_edit,
     track_automation,
     track_delay,
+    plugin_window,
 )
