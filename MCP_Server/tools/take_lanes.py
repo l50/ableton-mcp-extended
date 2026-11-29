@@ -1,13 +1,25 @@
-"""Inspect take lanes without editing the main lane."""
+"""Take lane tools: list a track's take lanes, delete a take-lane clip or an empty lane.
+
+Listing goes through the Remote Script and changes nothing. Deleting drives Live's
+own UI (see live_take_lane_delete.py), because Live's script API cannot delete a take
+lane and ``Track.delete_clip`` removes a main-lane clip when given a take-lane clip.
+The delete tools reply with a JSON object, failures included.
+"""
 
 import json
+import logging
+from collections.abc import Callable
 from typing import Any
 
 from mcp.server.fastmcp import Context
 
-from MCP_Server import connection
+from MCP_Server import connection, live_take_lane_delete
+from MCP_Server.app import mcp
 from MCP_Server.conversions import to_zero_based
 from MCP_Server.tools.base import ableton_tool
+from MCP_Server.tools.ui_state import armed_tracks_reader
+
+logger = logging.getLogger(__name__)
 
 
 def _index(value: int, field: str) -> int:
@@ -44,3 +56,65 @@ def list_take_lanes(ctx: Context, track_index: int) -> str:
     lane and clip indices shift when items are removed.
     """
     return _send("get_take_lanes", {"track_index": _index(track_index, "track_index")})
+
+
+def _run(action: str, call: Callable[..., dict[str, Any]], *args: Any) -> str:
+    try:
+        return json.dumps(call(*args, armed_reader=armed_tracks_reader))
+    except Exception as e:
+        logger.error("Error %s: %s", action, e)
+        return json.dumps({"ok": False, "error": f"Error {action}: {e}"})
+
+
+_DELETE_REPLY = """
+    macOS only. Live's script API cannot delete a take lane's contents, so this drives Live's
+    own UI through accessibility. It refuses, touching nothing, in Key Map or MIDI Map mode,
+    with a dialog open, or while Live is playing or recording (see get_ui_state), and a
+    request the listing shows to be wrong (an index out of range, a lane that still has clips)
+    is refused before the UI is touched.
+    The item is selected in Live and the selection is read back; the delete is sent only when
+    that selection is exactly the one take-lane clip or lane asked for, never a main-lane clip,
+    another lane's clip, a time range or the track. Afterwards the whole Set is read again: every
+    track's main lane must be equal in full, every other take lane unchanged, and the target
+    track's take lanes must differ by exactly the one item. Anything else is undone with Live's
+    Undo, read back, and reported as a failure. The take-lane view, the selection and keyboard
+    focus are put back as found.
+
+    Returns JSON: {ok, tool, track: {number, name}, lane: {number, name}, clip?, lane_position,
+    selection_read_back, delete_sent, take_lanes_before, take_lanes_after, main_lane_unchanged,
+    other_tracks_unchanged, undo?, view, item_selection, focus, selection_cleared,
+    transport_unchanged, clean, warnings, steps, error?}. Lane and clip numbers are 1-based and
+    shift after a delete: list_take_lanes again before the next one. take_lanes_after is what
+    Live shows, never what was asked for.
+"""
+
+
+def _tool(fn: Callable[..., str]) -> Callable[..., str]:
+    """Register fn as an MCP tool whose description ends with the shared reply notes."""
+    fn.__doc__ = (fn.__doc__ or "").rstrip() + "\n" + _DELETE_REPLY
+    return mcp.tool()(fn)
+
+
+@_tool
+def delete_take_lane_clip(ctx: Context, track: int | str, lane: int, clip: int) -> str:
+    """Delete one clip of a take lane, leaving the main lane and every other clip alone.
+
+    Parameters:
+    - track: Track number (1-based, groups included) or track name (exact, any case).
+    - lane: Take lane number, 1-based, as list_take_lanes numbers them.
+    - clip: Clip number within that lane, 1-based, as list_take_lanes numbers them.
+    """
+    return _run(
+        "deleting a take-lane clip", live_take_lane_delete.delete_take_lane_clip, track, lane, clip
+    )
+
+
+@_tool
+def delete_take_lane(ctx: Context, track: int | str, lane: int) -> str:
+    """Delete one EMPTY take lane (a lane that still has clips is refused).
+
+    Parameters:
+    - track: Track number (1-based, groups included) or track name (exact, any case).
+    - lane: Take lane number, 1-based, as list_take_lanes numbers them.
+    """
+    return _run("deleting a take lane", live_take_lane_delete.delete_take_lane, track, lane)

@@ -52,7 +52,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
 * **Arrangement Clip Editing:**
     * Copy part of an arrangement audio clip, given in seconds of its audio file, to a new bar on the same track with `copy_arrangement_clip_region`. The copy plays the original file, with no new audio file rendered.
     * Move an arrangement clip to a new bar on its track with `move_arrangement_clip`.
-    * List a track's take lanes and each lane's clips (start, end, name, and audio file) with `list_take_lanes`. Take lanes can be listed but not deleted through these tools, because Live's script API has no lane deletion and its clip deletion removes the main-lane clip when given a take-lane clip.
+    * List a track's take lanes and each lane's clips (start, end, name, and audio file) with `list_take_lanes`, and delete one take-lane clip or one empty take lane with `delete_take_lane_clip` and `delete_take_lane`. Live's script API cannot delete either (and its clip deletion removes the main-lane clip when given a take-lane clip), so the delete tools drive Live's own UI and read the result back. See [Take lanes](#take-lanes-macos).
     * See [Copying and moving arrangement clips](#copying-and-moving-arrangement-clips).
     * Read the notes of an arrangement MIDI clip (`get_arrangement_clip_notes`), add notes (`add_notes_to_arrangement_clip`), and remove the notes in a range (`remove_arrangement_clip_notes`) without recreating the clip.
     * Split an arrangement clip at a beat (`split_arrangement_clip`), move its end (`set_arrangement_clip_end`), or set its start and end markers (`set_arrangement_clip_bounds`) without changing its loop state.
@@ -268,6 +268,19 @@ Live's Remote Script API cannot reach arrangement envelopes (only clip envelopes
 Every step is read back from the Arrangement Editor's accessibility title, which names the selected lane (`selected on Automation lane Track Volume in Drums`), and the value field is read before Return. After writing, the breakpoints are listed again from Live (values from the label Live shows next to each selected breakpoint) and the envelope is sampled at each requested beat; the reply reports what Live holds and is `ok` only when that matches the request within 0.05 display units and 0.0001 beats. A mismatch is a plain failure, never reported as success. Automation Mode, the Main track's fold (for the tempo lane), the playhead, the breakpoint and time selections and the transport are put back and checked. The track's automation lane is left showing the written parameter (visible in Automation Mode). Live's navigation also stops where a clip starts or ends; such a stop is marked `clip_edge` and nothing is deleted there. Nothing is saved. Each breakpoint takes some seconds.
 
 ---
+
+## Take lanes (macOS)
+
+`list_take_lanes(track)` lists a track's take lanes and their clips through the Remote Script and changes nothing. `delete_take_lane_clip(track, lane, clip)` and `delete_take_lane(track, lane)` delete one clip of a take lane, or one empty lane (a lane that still has clips is refused). `track` is a 1-based track number or a track name; `lane` and `clip` are the 1-based numbers `list_take_lanes` shows, and they shift after a delete, so list again before the next one.
+
+Live's script API has no way to delete a take lane, and `Track.delete_clip` given a take-lane clip removes a clip of the *main* lane and leaves the take-lane clip in place, so these tools never call it. They select the item in Live's own UI through macOS accessibility and send Live's own Delete command, with the same guard as the other UI tools (Key Map or MIDI Map mode, a dialog, playing or recording all refuse). What makes them safe:
+
+- A request the listing shows to be wrong (a lane or clip number out of range, a lane with clips, two lanes or clips that cannot be told apart by name) is refused before the UI is touched.
+- Live describes the selection in the title of the Arrangement Editor ("Timeline, 3 to 4, selected on Take Lane Edit in TL test, Track 4 of 6, 1 selected clip: Middle"). The delete is sent only when that title is exactly the one clip or lane asked for: never a main-lane clip, another lane, a range over several lanes or a track. A clip is selected by a click on its header strip and checked against the clip's name and span; a lane through its header's menu.
+- Before and after, every track's main lane is read in full (each clip's fields and, for a MIDI clip, its notes) together with every take lane. Every main lane must be equal, every other take lane unchanged, and the target track's take lanes must differ by exactly the one item. If anything else changed, Live's own Undo is pressed (only when its menu item names a delete), the Set is read again, and the call fails saying what happened.
+- What the call changed to get there (the take-lane view of the track, the Device View, the scroll position, the selection, keyboard focus) is put back and read back. The reply says so in `view`, `item_selection`, `focus` and `clean`, and `ok` is true only when every read-back agrees. It reports what Live shows afterwards in `take_lanes_after`.
+
+The Arrangement must show the clip: the Device View is hidden while the call runs (it is shown again afterwards) and the lanes are scrolled into view, but a clip beyond the right edge of the visible timeline or narrower than a few points is refused. Clips are clicked at the Arrangement's current zoom; the loop is never changed.
 
 ## Track Delay (macOS)
 
