@@ -1,0 +1,16 @@
+# no-mistakes settings: validation of this repository is the unit test suite only.
+commands:
+  test: 'uv run --extra test python -m pytest -q --cov'
+
+test:
+  instructions: |
+    Testing for this repository is the unit test suite only. The test command
+    configured for this step runs it with the coverage gate from pyproject.toml;
+    do not weaken or bypass that gate.
+    Never connect to any other machine: no ssh, scp, rsync or tunnels.
+    Never send commands to a running Ableton Live, that is, the remote-script
+    socket on port 9877, on any machine.
+    Never run osascript, JXA, screencapture, CGEvent or any other UI automation.
+    Never launch, quit or click any application.
+    Tests marked integration need a running Live and must stay skipped.
+    Evidence is the unit test output.
