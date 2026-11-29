@@ -60,6 +60,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from MCP_Server import live_ui_state
 from MCP_Server import live_automation_jxa
+from MCP_Server import live_plugin_window_jxa
 
 LIVE_BUNDLE_ID = "com.ableton.live"
 
@@ -903,6 +904,10 @@ function dispatch(cmd) {
   }
   var extra = dispatchUi(cmd, p);
   if (extra !== undefined) return extra;
+  if (typeof dispatchPluginWindow === 'function') {
+    var pw = dispatchPluginWindow(cmd, p);
+    if (pw !== undefined) return pw;
+  }
   throw new Error('unknown op ' + cmd.op);
 }
 """
@@ -912,6 +917,8 @@ function dispatch(cmd) {
 JXA_DRIVER = _JXA_BASE + live_ui_state.UI_STATE_JXA
 # The arrangement-automation ops (live_automation_jxa.py) share both.
 JXA_DRIVER += live_automation_jxa.AUTOMATION_JXA
+# The plug-in window ops (live_plugin_window_jxa.py) share them as well.
+JXA_DRIVER += live_plugin_window_jxa.PLUGIN_WINDOW_JXA
 
 
 _PERMISSION_HINT = (
