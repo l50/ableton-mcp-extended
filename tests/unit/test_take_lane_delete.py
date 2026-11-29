@@ -993,13 +993,6 @@ def test_the_armed_tracks_reader_is_handed_to_the_guard(monkeypatch):
 # ── the script ───────────────────────────────────────────────────
 
 
-def test_build_script_puts_the_take_lane_ops_in_front_of_the_base_ops():
-    script = tl.build_script()
-    assert script.count("function dispatchUi(cmd, p) {") == 1
-    assert "function dispatchUiBase(cmd, p) {" in script
-    assert "tlDispatch" in script
-
-
 def test_build_script_refuses_a_base_script_without_one_dispatch(monkeypatch):
     monkeypatch.setattr(tl.live_export, "JXA_DRIVER", "var x = 1;")
     with pytest.raises(tl.TakeLaneDeleteError, match="exactly once"):
@@ -1021,8 +1014,12 @@ def test_the_driver_runs_the_built_script_instead_of_the_base_script(monkeypatch
 
     monkeypatch.setattr(tl.subprocess, "run", fake_run)
     driver = tl.default_driver()
-    driver.call("ui_state")
-    assert any("tlDispatch" in str(a) for a in seen["argv"])
+    reply = driver.call("ui_state")
+    assert reply["ok"] is True
+    argv = seen["argv"]
+    assert argv[0] == "osascript" and tl.live_export.JXA_DRIVER not in argv
+    assert argv[argv.index("-e") + 1] == tl.build_script()
+    assert json.loads(argv[-1])["op"] == "ui_state"
 
 
 # ── edges ────────────────────────────────────────────────────────
@@ -1034,13 +1031,45 @@ def test_two_lanes_or_clips_with_the_same_name_are_refused_before_the_ui():
     model, ui = setup(tracks=tracks)
     result = delete_clip(model, ui, lane_no=1, clip_no=1)
     assert result["refused"] is True and "2 take lanes are named 'Keep'" in result["error"]
+    assert ui.calls == []
     tracks = standard_tracks()
-    tracks[0]["lanes"][1]["clips"][1]["name"] = "First"
-    tracks[0]["lanes"][1]["clips"][1]["start_time"] = 8.0
+    tracks[0]["lanes"][1]["clips"] = [
+        midi_clip("First", 0.0, 4.0),
+        midi_clip("First", tl.SPAN_TOLERANCE, 4.0 + tl.SPAN_TOLERANCE),
+    ]
     model, ui = setup(tracks=tracks)
     result = delete_clip(model, ui, lane_no=2, clip_no=1)
     assert result["refused"] is True and "2 clips named 'First'" in result["error"]
+    assert "sit at nearly the same place" in result["error"]
     assert ui.calls == []
+
+
+def test_two_same_named_clips_at_different_places_can_be_deleted_and_told_apart():
+    tracks = standard_tracks()
+    tracks[0]["lanes"][1]["clips"][1]["name"] = "First"
+    model, ui = setup(tracks=tracks, device_view=False)
+    result = delete_clip(model, ui, lane_no=2, clip_no=2)
+    assert result["ok"] is True, result.get("error")
+    assert [(c["name"], c["start_time"], c["end_time"]) for c in model.tracks[0]["lanes"][1]["clips"]] == [
+        ("First", 0.0, 4.0),
+        ("Last", 16.0, 20.0),
+    ]
+    tracks = standard_tracks()
+    tracks[0]["lanes"][1]["clips"][1]["name"] = "First"
+    model, ui = setup(tracks=tracks, device_view=False, select_lands_on="other_clip")
+    before = model.snapshot()
+    result = delete_clip(model, ui, lane_no=2, clip_no=1)
+    assert result["ok"] is False and "the delete was NOT sent" in result["error"]
+    assert ui.deleted == [] and model.tracks == before
+
+
+def test_deletes_an_unquantized_clip_whose_span_is_off_the_sixteenth_grid():
+    tracks = standard_tracks()
+    tracks[0]["lanes"][1]["clips"][0] = midi_clip("Unquantized", 0.0, 3.85)
+    model, ui = setup(tracks=tracks, device_view=False)
+    result = delete_clip(model, ui, lane_no=2, clip_no=1)
+    assert result["ok"] is True, result.get("error")
+    assert [c["name"] for c in model.tracks[0]["lanes"][1]["clips"]] == ["Middle", "Last"]
 
 
 def test_a_track_with_no_arrangement_lanes_is_refused():

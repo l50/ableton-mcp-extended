@@ -199,9 +199,13 @@ SCROLL_PT = 26.0
 
 
 def fmt_bars(beat):
-    """A beat as Live prints a position in 4/4: bar, then .beat when not on a bar."""
-    bar, rest = int(beat // 4) + 1, beat % 4
-    return str(bar) if rest == 0 else f"{bar}.{int(rest) + 1}"
+    """A beat as Live prints a position in 4/4: bar, then .beat and .sixteenth when not 1."""
+    sixteenths = int(beat * 4)
+    bar, rest = divmod(sixteenths, 16)
+    bt, sixteenth = divmod(rest, 4)
+    if sixteenth:
+        return f"{bar + 1}.{bt + 1}.{sixteenth + 1}"
+    return str(bar + 1) if bt == 0 else f"{bar + 1}.{bt + 1}"
 
 
 class FakeTakeLaneUI(FakeUI):
@@ -457,7 +461,12 @@ class FakeTakeLaneUI(FakeUI):
             )
             return
         if mode == "other_clip":
-            clip = next(c for c in lane_["clips"] if c["name"] != clip["name"])
+            clip = next(
+                c
+                for c in lane_["clips"]
+                if (c["name"], c["start_time"], c["end_time"])
+                != (clip["name"], clip["start_time"], clip["end_time"])
+            )
         if mode == "nothing":
             self.sel = {"kind": "cursor", "lane": lane_name, "name": clip["name"]}
         elif mode == "two":
@@ -554,9 +563,18 @@ class FakeTakeLaneUI(FakeUI):
                 track["lanes"] = [ln for ln in track["lanes"] if ln["name"] != sel["lane"]]
             elif sel["kind"] in ("clip", "two"):
                 lane_ = next(ln for ln in track["lanes"] if ln["name"] == sel["lane"])
-                keep = [c for c in lane_["clips"] if c["name"] != sel["name"]]
+                hit = (sel["name"], sel["start"], sel["end"])
+                keep = [
+                    c
+                    for c in lane_["clips"]
+                    if (c["name"], c["start_time"], c["end_time"]) != hit
+                ]
                 if do == "wrong_clip":
-                    keep = [c for c in lane_["clips"] if c["name"] == sel["name"]]
+                    keep = [
+                        c
+                        for c in lane_["clips"]
+                        if (c["name"], c["start_time"], c["end_time"]) == hit
+                    ]
                 if do == "two_clips":
                     keep = keep[1:]
                 lane_["clips"] = keep

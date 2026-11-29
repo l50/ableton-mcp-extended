@@ -303,13 +303,15 @@ function tlTrack(p, cmd) {
   if (!arr) return {error: "the Arrangement view is not showing"};
   var hdr = tlChildBy(arr, TL_HEADERS, null);
   if (!hdr) return {error: "the Arrangement's track headers were not found"};
-  var rows = uiKids(hdr).map(tlRow), idx = [], i;
-  for (i = 0; i < rows.length; i++) if (rows[i].kind === 'track' && rows[i].name === cmd.track_name) idx.push(i);
+  var rows = uiKids(hdr).map(tlRow), idx = [], main = null, i;
+  for (i = 0; i < rows.length; i++) {
+    if (rows[i].kind === 'track' && rows[i].name === cmd.track_name) idx.push(i);
+    if (rows[i].kind === 'main') main = rows[i];
+  }
   var at = idx[cmd.occurrence || 0];
-  if (at === undefined) return {arr: arr, found: false, count: idx.length};
-  var lanes = [], main = null;
+  if (at === undefined) return {arr: arr, found: false, count: idx.length, main: main};
+  var lanes = [];
   for (i = at + 1; i < rows.length && rows[i].kind === 'lane'; i++) lanes.push(rows[i]);
-  for (i = 0; i < rows.length; i++) if (rows[i].kind === 'main') main = rows[i];
   return {arr: arr, found: true, count: idx.length, track: rows[at], lanes: lanes, main: main};
 }
 function tlMenuMark(p, menu, item) {
@@ -349,9 +351,7 @@ function tlState(p, cmd) {
   });
   out.loop_markers = marks;
   if (!t.found) return out;
-  var mainRow = null;
-  uiKids(tlChildBy(t.arr, TL_HEADERS, null)).forEach(function (r) { if (tlRow(r).kind === 'main') mainRow = r; });
-  out.main_row = mainRow ? tlFrame(mainRow) : null;
+  out.main_row = t.main ? tlFrame(t.main.el) : null;
   out.lanes_shown = t.track.toggle ? safe(function () { return t.track.toggle.value() === 1; }, null) : null;
   out.track_row = tlFrame(t.track.el);
   out.lane_names = t.lanes.map(function (l) { return l.name; });
@@ -434,8 +434,7 @@ function tlDispatch(cmd, p) {
     var ced = tlChildBy(c.arr, TL_TITLE, null), cf = ced ? tlFrame(ced) : null;
     if (!tlInside(cf, cmd.x, cmd.y, 2))
       return {ok: false, error: 'the click point (' + cmd.x + ', ' + cmd.y + ') is not inside the Arrangement Editor, so nothing was clicked'};
-    var cmain = null;
-    uiKids(tlChildBy(c.arr, TL_HEADERS, null)).forEach(function (r) { if (tlRow(r).kind === 'main') cmain = tlFrame(r); });
+    var cmain = c.main ? tlFrame(c.main.el) : null;
     if (cmain && cmd.y >= cmain.y)
       return {ok: false, error: 'the click point is on the pinned Main track, so nothing was clicked'};
     requireFront(p, cmd, 'the click');
@@ -651,7 +650,7 @@ def selection_problems(
     return []
 
 
-SPAN_TOLERANCE = 0.01
+SPAN_TOLERANCE = 0.25 + 1e-6
 
 
 def selected_on(title: Any) -> str | None:
@@ -766,7 +765,6 @@ class _Run:
         self.view_before: dict[str, Any] = {}
         self.lanes_changed = False
         self.device_changed = False
-        self.scrolled = 0
         self.per_line: float | None = None
         self.title_before: str | None = None
         self.selection_touched = False
@@ -846,18 +844,26 @@ def check_request(
             f"clip {clip_index + 1} does not exist: take lane {lane_index + 1} "
             f"({lane.get('name')!r}) has {len(clips)} clip(s)"
         )
-    same = [c for c in clips if _clip_key(c) == _clip_key(clips[clip_index])]
+    target = clips[clip_index]
+    same = [c for c in clips if _clip_key(c) == _clip_key(target)]
     if len(same) > 1:
         raise Refused(
-            f"take lane {lane_index + 1} holds {len(same)} clips named {clips[clip_index].get('name')!r} "
-            f"at the same place ({clips[clip_index].get('start')}-{clips[clip_index].get('end')}): "
+            f"take lane {lane_index + 1} holds {len(same)} clips named {target.get('name')!r} "
+            f"at the same place ({target.get('start')}-{target.get('end')}): "
             "the UI cannot tell them apart"
         )
-    named = [c for c in clips if c.get("name") == clips[clip_index].get("name")]
-    if len(named) > 1:
+    near = [
+        c
+        for c in clips
+        if c.get("name") == target.get("name")
+        and abs(c["start"] - target["start"]) <= 2 * SPAN_TOLERANCE
+        and abs(c["end"] - target["end"]) <= 2 * SPAN_TOLERANCE
+    ]
+    if len(near) > 1:
         raise Refused(
-            f"take lane {lane_index + 1} holds {len(named)} clips named {clips[clip_index].get('name')!r}: "
-            "Live's own description of the selection cannot tell them apart, rename them first"
+            f"take lane {lane_index + 1} holds {len(near)} clips named {target.get('name')!r} "
+            f"that sit at nearly the same place ({target.get('start')}-{target.get('end')}): "
+            "Live's own description of the selection cannot tell them apart"
         )
 
 
@@ -934,8 +940,8 @@ def _scroll_until_visible(
     """Scroll by mouse wheel until the row ``pick`` finds in ``ui`` is inside the editor.
 
     Which way a wheel line moves the rows and how far are measured, not assumed (see
-    _scroll_lines). ``fetch`` reads the state again after each step. Every line scrolled is
-    counted in run.scrolled and put back by _restore_view.
+    _scroll_lines). ``fetch`` reads the state again after each step. The scroll position is
+    put back by _restore_view.
     """
     per_line: float | None = None
     for _ in range(MAX_SCROLL_STEPS):
@@ -952,14 +958,12 @@ def _scroll_until_visible(
         lines = _scroll_lines(need, per_line)
         before_y = row["y"]
         run.call("tl_scroll", lines=lines)
-        run.scrolled += lines
         ui = fetch()
         moved = (pick(ui) or row)["y"] - before_y
         if abs(moved) < 1 and per_line is None:
             # the first line went the way the view cannot move (it is at that end): try the other
             lines = -lines
             run.call("tl_scroll", lines=lines)
-            run.scrolled += lines
             ui = fetch()
             moved = (pick(ui) or row)["y"] - before_y
         if abs(moved) < 1:
@@ -1029,7 +1033,6 @@ def _scroll_back(run: _Run) -> dict[str, Any]:
             break
         lines = _scroll_lines(anchor - row["y"], per_line)
         run.call("tl_scroll", lines=lines)
-        run.scrolled += lines
         after = run.call("tl_state")
         moved = (after.get("track_row") or row)["y"] - row["y"]
         if abs(moved) < 1:
