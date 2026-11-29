@@ -976,7 +976,7 @@ def _scroll_until_visible(
 
 
 def _bring_into_view(run: _Run, position: int, full: bool = True) -> dict[str, Any]:
-    """Show the lane's whole row inside the Arrangement Editor, remembering how far it was scrolled.
+    """Show the lane's row inside the Arrangement Editor.
 
     The Device View is hidden when the editor is too short to hold a lane (Live shows the
     Arrangement 61 pt tall with it); the lanes are then scrolled until the lane's row is inside
