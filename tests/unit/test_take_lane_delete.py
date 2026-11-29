@@ -1213,3 +1213,33 @@ def test_a_lane_row_under_the_main_track_is_scrolled_clear_of_it():
     ui.scroll = 3  # the Empty lane is then centred in the strip the Main track covers
     result = delete_lane(model, ui, lane_no=3)
     assert result["ok"] is True, result.get("error")
+
+
+def test_a_title_whose_range_carries_live_plus_marks_for_off_grid_ends_is_accepted():
+    # observed on Live 12.4.16: a clip from 8 to 11.85 beats is described "3 to 3.4.4+"
+    target = {"kind": tl.CLIP, "lane_name": "Off", "clip_name": "Odd", "start": 8.0, "end": 11.85}
+    track = {"number": 7, "name": "TL foff"}
+    title = (
+        "Timeline, 3 to 3.4.4+, selected on Take Lane Off in TL foff, Track 7 of 9, "
+        "1 selected clip: Odd, Cursor at 3.4.4+"
+    )
+    assert tl.selection_problems(title, target, track, (4, 4), True) == []
+    start_off = dict(target, start=16.1, end=20.1)
+    title2 = title.replace("3 to 3.4.4+", "5.1.1+ to 6.1.1+").replace("Cursor at 3.4.4+", "Cursor at 6.1.1+")
+    assert tl.selection_problems(title2, start_off, track, (4, 4), True) == []
+    # a span too far from the clip's is still refused, plus mark or not
+    assert tl.selection_problems(title.replace("3.4.4+", "5.1.1+"), target, track, (4, 4), True)
+    # the lane form reads a "+" too, and a name that ends in "+" is not mangled
+    lane_target = {"kind": tl.LANE, "lane_name": "Empty"}
+    lane = "Timeline, 5.2.1+, selected on Take Lane Empty in TL foff, Track 7 of 9"
+    assert tl.selection_problems(lane, lane_target, track, (4, 4)) == []
+    plus_name = {"kind": tl.CLIP, "lane_name": "L+", "clip_name": "C+", "start": 0.0, "end": 4.0}
+    title3 = "Timeline, 1 to 2, selected on Take Lane L+ in T+, Track 1 of 1, 1 selected clip: C+"
+    assert tl.selection_problems(title3, plus_name, {"number": 1, "name": "T+"}, (4, 4), True) == []
+
+
+def test_without_plus_only_touches_the_leading_range():
+    assert tl._without_plus("Timeline, 3 to 3.4.4+, selected on X+") == "Timeline, 3 to 3.4.4, selected on X+"
+    assert tl._without_plus("Timeline, 5.1.1+ to 6.1.1+, a") == "Timeline, 5.1.1 to 6.1.1, a"
+    assert tl._without_plus("Timeline, 3.4.4+, a") == "Timeline, 3.4.4, a"
+    assert tl._without_plus("selected on C+") == "selected on C+"

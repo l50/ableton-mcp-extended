@@ -578,7 +578,10 @@ def default_driver() -> Any:
 # The title is matched IN FULL against what the request allows, so a selection on several lanes,
 # on the main lane, of two clips or of a time range is not mistaken for the one asked for.
 
-_POSITION = r"(\d+(?:\.\d+){0,2})"
+# A position is bar[.beat[.sixteenth]], and Live appends "+" when the real position lies a little past
+# that sixteenth (seen on Live 12.4.16: a clip ending at 3.85 beats reads "3.4.4+"). The "+" is read
+# past, and the span check below has a sixteenth of tolerance for it.
+_POSITION = r"(\d+(?:\.\d+){0,2})\+?"
 _CURSOR = r"(?:, Cursor at " + _POSITION + r")?"
 HEADER_OFFSET_PT = 8.0
 # Where, right of the loop-brace end marker's left edge, the loop end lies (Live 12.4.16).
@@ -601,6 +604,13 @@ def clip_title_pattern(lane: str, track: str, clip: str) -> re.Pattern[str]:
     return re.compile(
         rf"^Timeline, {_POSITION} to {_POSITION}, selected on Take Lane {re.escape(lane)} in "
         rf"{re.escape(track)}, Track (\d+) of (\d+), 1 selected clip: {re.escape(clip)}{_CURSOR}$"
+    )
+
+
+def _without_plus(title: str) -> str:
+    """The title with the "+" Live puts after an off-grid position of the leading range removed."""
+    return re.sub(
+        r"^(Timeline, \d+(?:\.\d+){0,2})\+?( to \d+(?:\.\d+){0,2})?\+?(?=,|$)", r"\1\2", title
     )
 
 
@@ -632,7 +642,7 @@ def selection_problems(
             ]
         number = int(match.group(3))
         try:
-            span = live_time_edit.parse_timeline(title, signature)["selection"]
+            span = live_time_edit.parse_timeline(_without_plus(title), signature)["selection"]
         except live_time_edit.TimeEditError as e:
             return [str(e)]
         if (
