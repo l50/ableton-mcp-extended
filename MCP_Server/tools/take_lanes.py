@@ -88,7 +88,8 @@ _DELETE_REPLY = """
     name is given a unique temporary name for the moment of its deletion (read back in the
     listing and in the lane headers, then proven in the selection), and its original name is put
     back on every path that does not end with the lane deleted. After a successful delete,
-    Edit > Undo brings the lane back under that temporary name. These two proofs need the newer
+    one Edit > Undo step brings the lane back under that temporary name and a second step
+    puts its own name back. These two proofs need the newer
     Remote Script: with the older one, such requests are refused, touching nothing, and the
     message says so.
 
