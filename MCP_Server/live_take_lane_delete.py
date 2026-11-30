@@ -19,7 +19,17 @@ another lane, a time range across tracks, the whole track. So:
    is selected in the UI.
 4. The selection is READ BACK. The delete is sent only when it is exactly the one
    take-lane clip or lane asked for (track, lane, and for a clip its name, start and end).
-   Otherwise nothing is deleted and the selection is cleared again.
+   Otherwise nothing is deleted and the selection is cleared again. Live's description of the
+   selection carries a lane's name but not its position, and an unnamed clip reads "Untitled",
+   so a title alone cannot tell same-named lanes or unnamed clips apart. A clip is therefore
+   also proven by OBJECT IDENTITY: the Remote Script's read-only get_detail_clip_identity says
+   which track, take lane and clip Song.View.detail_clip is, and the delete is sent only when
+   that is the requested clip. A lane has no identity to read, so an EMPTY lane that shares its
+   name is given a unique temporary name for the moment of its deletion (the one lane about to
+   go; the name is read back in the listing and in the lane headers, the lane is selected and
+   proven by it, and the original name is put back and read back on every failure path).
+   Without these commands (an older Remote Script) the tools do what they did before and
+   refuse what only they could prove.
 5. After the delete the Set is read again. Every main lane must be equal to what it was,
    and the take lanes must differ by exactly the one item asked for. If something else
    changed, Live's own Undo is pressed (only when the Undo item names a delete), the Set
@@ -37,6 +47,7 @@ import json
 import re
 import subprocess
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -45,6 +56,33 @@ from MCP_Server.live_track_delay import resolve_track
 
 CLIP = "clip"
 LANE = "lane"
+
+# What Live titles a clip whose name is the empty string.
+UNTITLED = "Untitled"
+# The read-only Remote Script command that names the selected take-lane clip by identity.
+IDENTITY_COMMAND = "get_detail_clip_identity"
+# The write that gives the one lane about to be deleted a unique name; it can change nothing else.
+RENAME_COMMAND = "set_take_lane_name"
+RENAME_FEATURE = "take_lane_rename"
+TEMP_NAME_PREFIX = "mcp-delete-"
+# Every Remote Script command this module sends (tests check each is classified truthfully).
+REMOTE_COMMANDS = (
+    "get_arrangement_info",
+    "get_arrangement_clip_notes",
+    "get_take_lanes",
+    IDENTITY_COMMAND,
+    RENAME_COMMAND,
+)
+# After the temporary name is set the lane headers take a moment to show it.
+HEADER_ATTEMPTS = 6
+HEADER_POLL_SECONDS = 0.4
+NEWER_SCRIPT = (
+    "a newer Remote Script is needed (install the AbletonMCP script from this version in "
+    "Live's MIDI Remote Scripts folder and restart Live)"
+)
+# Reads of the identity right after a click: Live updates the detail clip a moment after it.
+IDENTITY_ATTEMPTS = 3
+IDENTITY_POLL_SECONDS = 0.3
 
 # How long to wait, polling, for the API to show a deletion the UI has just made, and how
 # long it must then stay the same before it is believed.
@@ -84,6 +122,18 @@ def _default_live() -> Any:
 
 def _clip_key(clip: dict[str, Any]) -> tuple:
     return (clip.get("name"), clip.get("start"), clip.get("end"), clip.get("file"))
+
+
+def display_name(name: Any) -> Any:
+    """A clip's name as Live shows it: a clip with an empty name reads "Untitled".
+
+    A clip really named "Untitled" reads the same, so the two cannot be told apart by name.
+    """
+    return UNTITLED if name == "" else name
+
+
+def _display_key(clip: dict[str, Any]) -> tuple:
+    return (display_name(clip.get("name")), clip.get("start"), clip.get("end"), clip.get("file"))
 
 
 def lane_view(lanes: list[dict[str, Any]] | None) -> list[tuple]:
@@ -225,6 +275,66 @@ def sets_equal(a: dict[int, dict[str, Any]], b: dict[int, dict[str, Any]]) -> bo
     return _canonical(a) == _canonical(b)
 
 
+# ── what the Remote Script says is selected ──────────────────────
+
+
+class OldRemoteScript(TakeLaneDeleteError):
+    """The Remote Script in Live does not know the identity command."""
+
+
+def read_identity(live: Any) -> dict[str, Any]:
+    """Song.View.detail_clip as the Remote Script names it, by object identity (read-only).
+
+    Raises OldRemoteScript when the script does not know the command; any other failure is
+    raised as is, never read as "an older script", so a flaky read cannot weaken a proof.
+    """
+    try:
+        reply = live.send_command(IDENTITY_COMMAND, {})
+    except Exception as e:
+        if "unknown command" in str(e).lower():
+            raise OldRemoteScript(str(e)) from e
+        raise
+    if not isinstance(reply, dict) or "is_take_lane_clip" not in reply:
+        raise TakeLaneDeleteError(f"the Remote Script's {IDENTITY_COMMAND} answered {reply!r}")
+    return reply
+
+
+def script_features(live: Any) -> tuple[bool, bool]:
+    """(identity, rename): what the Remote Script in Live can do. An older script has neither.
+
+    One read; nothing changes. ``rename`` is the take-lane name setter that proves an empty lane
+    among same-named lanes.
+    """
+    try:
+        reply = read_identity(live)
+    except OldRemoteScript:
+        return False, False
+    return True, RENAME_FEATURE in (reply.get("features") or [])
+
+
+def identity_problems(reply: dict[str, Any], track: int, lane: int, clip: int) -> list[str]:
+    """Why the detail clip is not the one take-lane clip asked for; empty when it is.
+
+    ``track``, ``lane`` and ``clip`` are the 0-based indices the Remote Script uses.
+    """
+    if not reply.get("has_detail_clip"):
+        return ["Live has no detail clip, so no clip is selected"]
+    if not reply.get("is_take_lane_clip"):
+        return [f"the selected clip {reply.get('name')!r} is not a take-lane clip"]
+    if not reply.get("found"):
+        return [
+            "the selected take-lane clip is not in exactly one listed take lane "
+            f"({reply.get('matches')} match(es))"
+        ]
+    got = (reply.get("track_index"), reply.get("lane_index"), reply.get("clip_index"))
+    if got != (track, lane, clip):
+        return [
+            f"the selected clip is clip {got[2] + 1} of take lane {got[1] + 1} of track "
+            f"{got[0] + 1}, not clip {clip + 1} of take lane {lane + 1} of track {track + 1}"
+        ]
+    return []
+
+
 # ── which lane is which ──────────────────────────────────────────
 
 
@@ -256,6 +366,24 @@ def ui_lane_position(api_names: list[str], ui_names: list[str], api_index: int) 
     )
 
 
+def ui_lane_candidates(api_names: list[str], ui_names: list[str], api_index: int) -> list[int]:
+    """UI positions that may hold the lane the API lists at ``api_index``, most likely first.
+
+    For lanes that share a name the UI's names cannot say which row is which. Each position is
+    only a place to click: a clip found there is accepted only when its identity says it is the
+    requested one, so a wrong guess costs a click and never a wrong delete. The UI must still
+    show the same lanes as the API (the same names, any order).
+    """
+    if len(api_names) != len(ui_names) or sorted(map(str, api_names)) != sorted(map(str, ui_names)):
+        raise TakeLaneDeleteError(
+            f"Live's UI shows the take lanes {ui_names!r} but the API lists {api_names!r}"
+        )
+    name = api_names[api_index]
+    same = [p for p, n in enumerate(ui_names) if n == name]
+    guesses = dict.fromkeys(p for p in (api_index, len(api_names) - 1 - api_index) if p in same)
+    return list(guesses) + [p for p in same if p not in guesses]
+
+
 # ── the accessibility ops ────────────────────────────────────────
 
 # JavaScript for Automation added to the export driver's script. Written after the probe on a real
@@ -285,6 +413,15 @@ function tlTitle(arr) {
   var ed = tlChildBy(arr, TL_TITLE, null);
   return ed ? String(uiName(ed)) : null;
 }
+// The children of a header list as index-based references. el.uiElements() hands back references by
+// NAME where an element has one, so rows that share a name (lanes Live calls "Lane", two tracks with
+// one name) would all resolve to the first of them: the same position and the same menu. el.uiElements[i]
+// is the i-th child itself.
+function tlKidsByIndex(el) {
+  var n = safe(function () { return el.uiElements().length; }, 0), out = [];
+  for (var i = 0; i < n; i++) out.push(el.uiElements[i]);
+  return out;
+}
 // One header row: its kind (track, lane or other), its name and the controls it holds.
 function tlRow(row) {
   var out = {el: row, kind: 'other', name: String(uiName(row)), toggle: null};
@@ -303,7 +440,7 @@ function tlTrack(p, cmd) {
   if (!arr) return {error: "the Arrangement view is not showing"};
   var hdr = tlChildBy(arr, TL_HEADERS, null);
   if (!hdr) return {error: "the Arrangement's track headers were not found"};
-  var rows = uiKids(hdr).map(tlRow), idx = [], main = null, i;
+  var rows = tlKidsByIndex(hdr).map(tlRow), idx = [], main = null, i;
   for (i = 0; i < rows.length; i++) {
     if (rows[i].kind === 'track' && rows[i].name === cmd.track_name) idx.push(i);
     if (rows[i].kind === 'main') main = rows[i];
@@ -593,16 +730,30 @@ SCROLL_TOLERANCE_PT = 3.0
 CLICK_MARGIN_PT = 4.0
 
 
+# Live's default name for a lane it inserts. Its title does not repeat that name: Live words a
+# lane that still has the default name as "Take Lane 3" (observed on 12.4.16 for lanes 1, 2 and 3 of
+# a track whose three lanes are all named "Lane"), so a clip's title cannot tell such lanes apart
+# either; the identity read-back does.
+DEFAULT_LANE_NAME = "Lane"
+
+
+def _lane_token(lane: str) -> str:
+    """How a lane is named in the title: its name, or a number when it has Live's default name."""
+    if lane == DEFAULT_LANE_NAME:
+        return rf"(?:{re.escape(lane)}|\d+)"
+    return re.escape(lane)
+
+
 def lane_title_pattern(lane: str, track: str) -> re.Pattern[str]:
     return re.compile(
-        rf"^Timeline, {_POSITION}, selected on Take Lane {re.escape(lane)} in {re.escape(track)}, "
+        rf"^Timeline, {_POSITION}, selected on Take Lane {_lane_token(lane)} in {re.escape(track)}, "
         rf"Track (\d+) of (\d+)$"
     )
 
 
 def clip_title_pattern(lane: str, track: str, clip: str) -> re.Pattern[str]:
     return re.compile(
-        rf"^Timeline, {_POSITION} to {_POSITION}, selected on Take Lane {re.escape(lane)} in "
+        rf"^Timeline, {_POSITION} to {_POSITION}, selected on Take Lane {_lane_token(lane)} in "
         rf"{re.escape(track)}, Track (\d+) of (\d+), 1 selected clip: {re.escape(clip)}{_CURSOR}$"
     )
 
@@ -632,13 +783,12 @@ def selection_problems(
             ]
         number = int(match.group(2))
     else:
-        match = clip_title_pattern(target["lane_name"], track["name"], target["clip_name"]).match(
-            title
-        )
+        shown = display_name(target["clip_name"])
+        match = clip_title_pattern(target["lane_name"], track["name"], shown).match(title)
         if not match:
             return [
                 f"Live describes the selection as {title!r}, not as the one clip "
-                f"{target['clip_name']!r} of take lane {target['lane_name']!r}"
+                f"{shown!r} of take lane {target['lane_name']!r}"
             ]
         number = int(match.group(3))
         try:
@@ -778,6 +928,9 @@ class _Run:
         self.per_line: float | None = None
         self.title_before: str | None = None
         self.selection_touched = False
+        self.identity = False  # the Remote Script can name the selected clip
+        self.rename = False  # the Remote Script can rename a take lane
+        self.temp: dict[str, Any] | None = None  # the temporary lane name, while one is in use
         self.result: dict[str, Any] = {
             "ok": False,
             "tool": tool,
@@ -820,9 +973,18 @@ def _target(run: _Run, lanes: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def check_request(
-    lanes: list[dict[str, Any]] | Any, kind: str, lane_index: int, clip_index: int | None
+    lanes: list[dict[str, Any]] | Any,
+    kind: str,
+    lane_index: int,
+    clip_index: int | None,
+    tell_apart: bool = False,
 ) -> None:
-    """Refuse, before anything is sent to Live's UI, a request the listing shows to be wrong."""
+    """Refuse, before anything is sent to Live's UI, a request the listing shows to be wrong.
+
+    ``tell_apart`` says the Remote Script can prove which item is selected by more than Live's
+    title (object identity for a clip). Without it, lanes that share a name and a clip with no
+    name are refused, because the title cannot tell them apart.
+    """
     if not isinstance(lanes, list):
         raise Refused(f"the track's take lanes could not be read: {lanes!r}")
     if not lanes:
@@ -834,10 +996,10 @@ def check_request(
     lane = lanes[lane_index]
     clips = lane.get("clips") or []
     same_lane = [ln for ln in lanes if ln.get("name") == lane.get("name")]
-    if len(same_lane) > 1:
+    if len(same_lane) > 1 and not tell_apart:
         raise Refused(
             f"{len(same_lane)} take lanes are named {lane.get('name')!r}: Live's own description of "
-            "the selection cannot tell them apart, rename them first"
+            f"the selection cannot tell them apart, so {NEWER_SCRIPT}, or rename the lanes first"
         )
     if kind == LANE:
         if clips:
@@ -855,7 +1017,13 @@ def check_request(
             f"({lane.get('name')!r}) has {len(clips)} clip(s)"
         )
     target = clips[clip_index]
-    same = [c for c in clips if _clip_key(c) == _clip_key(target)]
+    if target.get("name") == "" and not tell_apart:
+        raise Refused(
+            f"clip {clip_index + 1} of take lane {lane_index + 1} ({lane.get('name')!r}) has no "
+            f"name: Live titles it {UNTITLED!r}, which cannot be told from other clips, so "
+            f"{NEWER_SCRIPT}, or name the clip first"
+        )
+    same = [c for c in clips if _display_key(c) == _display_key(target)]
     if len(same) > 1:
         raise Refused(
             f"take lane {lane_index + 1} holds {len(same)} clips named {target.get('name')!r} "
@@ -865,7 +1033,7 @@ def check_request(
     near = [
         c
         for c in clips
-        if c.get("name") == target.get("name")
+        if display_name(c.get("name")) == display_name(target.get("name"))
         and abs(c["start"] - target["start"]) <= 2 * SPAN_TOLERANCE
         and abs(c["end"] - target["end"]) <= 2 * SPAN_TOLERANCE
     ]
@@ -899,8 +1067,145 @@ def _settled(run: _Run, before: dict[int, dict[str, Any]]) -> dict[int, dict[str
     return current
 
 
+# ── the temporary name of the one lane about to be deleted ───────
+
+
+def temp_lane_name(lanes: list[dict[str, Any]]) -> str:
+    """A name no lane of the track has (a fresh random one, so two calls never collide)."""
+    taken = {ln.get("name") for ln in lanes}
+    while True:
+        name = TEMP_NAME_PREFIX + uuid.uuid4().hex[:8]
+        if name not in taken:
+            return name
+
+
+def _lane_names_now(run: _Run) -> list[Any]:
+    reply = run.live.send_command("get_take_lanes", {"track_index": run.track["number"] - 1})
+    return [ln.get("name") for ln in reply.get("take_lanes") or []]
+
+
+def _rename_lane(run: _Run, lane_index: int, expect: str, name: str) -> None:
+    """Rename one take lane (only when it is named ``expect``) and check the reply."""
+    params = {
+        "track_index": run.track["number"] - 1,
+        "lane_index": lane_index,
+        "expect_lane_name": expect,
+        "name": name,
+    }
+    reply = run.live.send_command(RENAME_COMMAND, params)
+    run.steps.append({"op": RENAME_COMMAND, "lane_index": lane_index, "name": name})
+    if reply.get("name") != name:
+        raise TakeLaneDeleteError(
+            f"take lane {lane_index + 1} reads {reply.get('name')!r} after it was renamed"
+        )
+
+
+def _use_temp_name(run: _Run, lanes: list[dict[str, Any]], lane_index: int) -> int:
+    """Give the lane about to be deleted a name no other lane has, and prove it.
+
+    Proven twice before the lane is selected: the listing must read the original names with only
+    this lane's changed, and exactly one lane header must carry the new name. Returns the UI
+    position of that header, which is where the lane is, by name and no longer by guess.
+    """
+    original = lanes[lane_index].get("name")
+    names = [ln.get("name") for ln in lanes]
+    temp = temp_lane_name(lanes)
+    run.temp = {"lane_index": lane_index, "original": original, "temp": temp, "state": "pending"}
+    _rename_lane(run, lane_index, original, temp)
+    run.temp["state"] = "set"
+    expected = names[:lane_index] + [temp] + names[lane_index + 1 :]
+    listed = _lane_names_now(run)
+    if listed != expected:
+        raise TakeLaneDeleteError(
+            f"after the temporary name was set the listing reads {listed!r}, not {expected!r}"
+        )
+    headers: list[Any] = []
+    for attempt in range(HEADER_ATTEMPTS):
+        if attempt:
+            run.sleep(HEADER_POLL_SECONDS)
+        headers = list(run.call("tl_state").get("lane_names") or [])
+        if sorted(map(str, headers)) == sorted(map(str, expected)):
+            break
+    if headers.count(temp) != 1 or sorted(map(str, headers)) != sorted(map(str, expected)):
+        raise TakeLaneDeleteError(
+            f"the lane headers read {headers!r}: exactly one must carry the temporary name {temp!r}"
+        )
+    run.temp["header_position"] = headers.index(temp)
+    return headers.index(temp)
+
+
+def _restore_name(run: _Run, deleted: bool = False) -> None:
+    """Put the original name back on the lane that was renamed, and read it back.
+
+    Run on every path: when the delete worked (``deleted``, the Set was verified) the lane is gone
+    and there is nothing to put back; when it was refused, failed or undone the lane is still there
+    under the temporary name.
+    """
+    temp = run.temp
+    if not temp or temp["state"] in ("restored", "gone"):
+        return
+    report: dict[str, Any] = {"temp": temp["temp"], "original": temp["original"]}
+    run.result["temp_name"] = report
+    if temp["state"] == "pending":
+        # the rename was asked for and may or may not have happened: read before believing either
+        try:
+            if temp["temp"] not in _lane_names_now(run):
+                temp["state"] = "gone"
+                report.update({"restored": None, "note": "the temporary name was never set"})
+                return
+        except Exception as e:
+            report.update({"restored": False, "error": str(e)})
+            run.warnings.append(f"could not read the lane names to undo a rename: {e}")
+            run.result["ok"] = False
+            return
+    try:
+        names = _lane_names_now(run)
+        holders = [i for i, n in enumerate(names) if n == temp["temp"]]
+        if len(holders) > 1:
+            raise TakeLaneDeleteError(f"{len(holders)} lanes carry the temporary name")
+        if deleted and not holders:
+            temp["state"] = "gone"
+            report.update({"restored": None, "note": "the lane was deleted: no name to put back"})
+            return
+        # The listing is only a hint to where the lane is: the rename itself checks that the lane
+        # is still named as the temporary name, which no other lane is, so it cannot hit another.
+        at = holders[0] if holders else temp["lane_index"]
+        try:
+            _rename_lane(run, at, temp["temp"], temp["original"])
+        except Exception as e:
+            if holders or not re.search(r"is named|out of range", str(e)):
+                raise
+            temp["state"] = "gone"
+            report.update({"restored": None, "note": "the lane was deleted: no name to put back"})
+            return
+        names = _lane_names_now(run)
+        if names[at] != temp["original"] or temp["temp"] in names:
+            raise TakeLaneDeleteError(f"after the name was put back the listing reads {names!r}")
+        temp["state"] = "restored"
+        report.update(
+            {
+                "restored": True,
+                "lane": at + 1,
+                "note": f"the lane's own name {temp['original']!r} was put back and read back",
+            }
+        )
+    except Exception as e:
+        report.update({"restored": False, "error": str(e)})
+        message = (
+            f"the lane's temporary name {temp['temp']!r} could NOT be put back to "
+            f"{temp['original']!r} ({e}): rename it by hand in Live"
+        )
+        run.warnings.append(message)
+        run.result["ok"] = False
+        run.result["error"] = "; ".join(filter(None, [run.result.get("error"), message]))
+
+
 def _undo(run: _Run, before: dict[int, dict[str, Any]]) -> dict[str, Any]:
-    """Press Live's Undo (only when its menu item names a delete) and prove the Set is as before."""
+    """Press Live's Undo (only when its menu item names a delete) and prove the Set is as before.
+
+    A lane that was given a temporary name comes back under it, so its own name is put back
+    before the Set is compared with how it was.
+    """
     report: dict[str, Any] = {"attempted": True}
     try:
         reply = run.call("tl_undo", expect="Delete")
@@ -908,6 +1213,7 @@ def _undo(run: _Run, before: dict[int, dict[str, Any]]) -> dict[str, Any]:
     except Exception as e:
         report.update({"restored": False, "error": str(e)})
         return report
+    _restore_name(run)
     state = read_set(run.live)
     if not sets_equal(state, before):
         run.sleep(SETTLE_POLL_SECONDS * 4)
@@ -1053,10 +1359,33 @@ def _scroll_back(run: _Run) -> dict[str, Any]:
     return now
 
 
+def _proven_identity(run: _Run, target: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Read which clip Live has selected, by identity, until it is the target or the reads run out.
+
+    Live updates the detail clip a moment after a click, so a mismatch is read again a few times
+    before it is believed. Returns the last reply and the reasons it is not the target.
+    """
+    index = run.track["number"] - 1
+    reply: dict[str, Any] = {}
+    problems: list[str] = []
+    for attempt in range(IDENTITY_ATTEMPTS):
+        if attempt:
+            run.sleep(IDENTITY_POLL_SECONDS)
+        reply = read_identity(run.live)
+        problems = identity_problems(reply, index, target["lane_index"], target["clip_index"])
+        if not problems:
+            break
+    return reply, problems
+
+
 def _select_clip(
     run: _Run, ui: dict[str, Any], target: dict[str, Any], position: int
 ) -> dict[str, Any]:
-    """Click the clip's header strip until Live's own description says that clip is selected."""
+    """Click the clip's header strip until Live's own description says that clip is selected.
+
+    When the Remote Script can name the selected clip, a click is accepted only when it also
+    names the requested clip by identity, so same-named lanes and unnamed clips cannot be mixed up.
+    """
     loop = read_loop(run.live)
     candidates = click_candidates(
         _usable_frame(ui),
@@ -1074,6 +1403,9 @@ def _select_clip(
         problems = selection_problems(
             last.get("title"), target, run.track, loop["signature"], last.get("delete_enabled")
         )
+        if not problems and run.identity:
+            last["identity"], problems = _proven_identity(run, target)
+            last["identity_problems"] = problems
         if not problems:
             last["clicked"] = [x, y]
             return last
@@ -1313,6 +1645,39 @@ def _listing_reply(lanes: Any) -> Any:
     ]
 
 
+def _restore_name_after(run: _Run) -> None:
+    """Put a temporary lane name back on whatever path the call ended, and say so in the reply."""
+    if run.temp is None:
+        return
+    before_error = run.result.get("error")
+    try:
+        _restore_name(run, deleted=run.result.get("ok") is True)
+    except Exception as e:  # the lane must not stay renamed because the restore itself broke
+        run.result["ok"] = False
+        run.result["error"] = f"{before_error or ''} the temporary name could not be put back: {e}"
+    report = run.result.get("temp_name") or {}
+    if report.get("restored") is True and before_error:
+        run.result["error"] = f"{before_error}. {report['note']}"
+
+
+def _selection_why(
+    run: _Run, selection: dict[str, Any], target: dict[str, Any], signature: tuple[int, int]
+) -> list[str]:
+    """Everything that says Live's selection is not exactly the requested clip or lane."""
+    why = selection_problems(
+        selection.get("title"),
+        target,
+        run.track,
+        signature,
+        selection.get("delete_enabled"),
+    )
+    if not why and run.identity and target["kind"] == CLIP:
+        if "identity" not in selection:
+            why.append("the selection was not read back by identity")
+        why.extend(selection.get("identity_problems") or [])
+    return why
+
+
 def _delete(
     tool: str,
     kind: str,
@@ -1340,6 +1705,8 @@ def _delete(
     started = False
     transport_before: dict[str, Any] = {}
     try:
+        run.identity, run.rename = script_features(live)
+        result["identity_available"] = run.identity
         before = read_set(live)
         track_before = before.get(index)
         if track_before is None:
@@ -1347,7 +1714,13 @@ def _delete(
                 f"track {resolved['number']} ({resolved['name']!r}) has no arrangement lanes to read"
             )
         lanes = track_before.get("lanes")
-        check_request(lanes, kind, lane_index, clip_index)
+        check_request(
+            lanes,
+            kind,
+            lane_index,
+            clip_index,
+            tell_apart=run.identity if kind == CLIP else run.rename,
+        )
         assert isinstance(lanes, list)
         target = _target(run, lanes)
         result["target"] = {k: v for k, v in target.items() if k != "kind"}
@@ -1380,28 +1753,45 @@ def _delete(
             ui = run.call("tl_state")
             if not ui.get("lanes_shown"):
                 raise TakeLaneDeleteError("the track's take lanes would not show")
-        position = ui_lane_position(
-            [ln.get("name") for ln in lanes], list(ui.get("lane_names") or []), lane_index
-        )
+        api_names = [ln.get("name") for ln in lanes]
+        ui_names = list(ui.get("lane_names") or [])
+        shared = api_names.count(target["lane_name"]) > 1
+        # Where the lane is in the UI is proven from the names when they are unique. When the lane
+        # shares its name, the rows are only places to try: identity decides which clip is hit.
+        baseline = before
+        if shared and kind == LANE:
+            # A lane's selection carries its name and no position, so a lane that shares its name
+            # is given a unique one for the moment of its deletion. The Set as it is with that
+            # name is what the deletion is waited for against.
+            position = _use_temp_name(run, lanes, lane_index)
+            assert run.temp is not None
+            target["lane_name"] = run.temp["temp"]
+            result["temp_name"] = {"temp": run.temp["temp"], "original": run.temp["original"]}
+            baseline = read_set(live)
+            positions = [position]
+        elif shared:
+            positions = ui_lane_candidates(api_names, ui_names, lane_index)
+        else:
+            positions = [ui_lane_position(api_names, ui_names, lane_index)]
+        position = positions[0]
         result["lane_position"] = position
 
         run.selection_touched = True
         loop = read_loop(live)
         if kind == CLIP:
-            ui = _bring_into_view(run, position)
-            selection = _select_clip(run, ui, target, position)
+            for position in positions:
+                ui = _bring_into_view(run, position)
+                selection = _select_clip(run, ui, target, position)
+                why = _selection_why(run, selection, target, loop["signature"])
+                if not why:
+                    break
+            result["lane_position"] = position
         else:
             _bring_into_view(run, position, full=False)
             run.call("tl_select_lane", lane_position=position, lane_name=target["lane_name"])
             selection = run.call("tl_selection")
+            why = _selection_why(run, selection, target, loop["signature"])
         result["selection_read_back"] = selection
-        why = selection_problems(
-            selection.get("title"),
-            target,
-            resolved,
-            loop["signature"],
-            selection.get("delete_enabled"),
-        )
         if why:
             raise TakeLaneDeleteError(
                 "the delete was NOT sent: the selection Live shows is not exactly the requested "
@@ -1410,6 +1800,18 @@ def _delete(
                 + "; ".join(why)
                 + ")"
             )
+
+        if kind == CLIP and run.identity:
+            # once more, immediately before the delete: the selection must still be that clip
+            again = read_identity(live)
+            result["selection_identity"] = again
+            late = identity_problems(again, index, lane_index, clip_index)
+            if late:
+                raise TakeLaneDeleteError(
+                    "the delete was NOT sent: the selection changed before it ("
+                    + "; ".join(late)
+                    + ")"
+                )
 
         expected = expected_lanes(lanes, kind, lane_index, clip_index)
         reply = run.call(
@@ -1420,7 +1822,7 @@ def _delete(
             expect_title=selection["title"],
         )
         result["delete_sent"] = reply.get("sent")
-        after = _settled(run, before)
+        after = _settled(run, baseline)
         verdict = compare_sets(before, after, index, expected)
         result.update(
             {
@@ -1430,7 +1832,7 @@ def _delete(
             }
         )
         if verdict["problems"]:
-            if sets_equal(after, before):
+            if sets_equal(after, baseline):
                 result["error"] = (
                     "Live did not delete anything: the Set is as it was, so nothing was undone"
                 )
@@ -1461,6 +1863,7 @@ def _delete(
             else ""
         )
     finally:
+        _restore_name_after(run)
         _finish(run, transport_before, started)
     return result
 

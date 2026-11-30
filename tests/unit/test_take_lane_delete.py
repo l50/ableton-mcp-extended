@@ -37,7 +37,17 @@ class Clock:
 
 
 def setup(**ui_kw):
-    model = FakeSet(lag=ui_kw.pop("lag", 0), tracks=ui_kw.pop("tracks", None))
+    model = FakeSet(
+        lag=ui_kw.pop("lag", 0),
+        tracks=ui_kw.pop("tracks", None),
+        old_script=ui_kw.pop("old_script", False),
+        identity_lies=ui_kw.pop("identity_lies", None),
+        identity_script=ui_kw.pop("identity_script", None),
+        no_rename=ui_kw.pop("no_rename", False),
+        rename_fails=ui_kw.pop("rename_fails", None),
+        rename_undoable=ui_kw.pop("rename_undoable", False),
+        list_lies=ui_kw.pop("list_lies", None),
+    )
     return model, FakeTakeLaneUI(model, **ui_kw)
 
 
@@ -825,10 +835,8 @@ def test_a_selection_found_on_a_lane_is_put_back_on_that_lane():
     result = delete_clip(model, ui, lane_no=2, clip_no=1)
     assert result["ok"] is True
     assert result["item_selection"]["track_restored"] is True
-    assert ui.sel == {"kind": "lane", "lane": "Keep", "in": "Test"} or ui.sel == {
-        "kind": "lane",
-        "lane": "Keep",
-    }
+    assert ui.sel["kind"] == "lane" and ui.sel["lane"] == "Keep"
+    assert ui.sel.get("in", "Test") == "Test"
     assert "tl_select_lane" in ui.tl_ops()
 
 
@@ -1028,7 +1036,7 @@ def test_the_driver_runs_the_built_script_instead_of_the_base_script(monkeypatch
 def test_two_lanes_or_clips_with_the_same_name_are_refused_before_the_ui():
     tracks = standard_tracks()
     tracks[0]["lanes"][2]["name"] = "Keep"
-    model, ui = setup(tracks=tracks)
+    model, ui = setup(tracks=tracks, old_script=True)
     result = delete_clip(model, ui, lane_no=1, clip_no=1)
     assert result["refused"] is True and "2 take lanes are named 'Keep'" in result["error"]
     assert ui.calls == []

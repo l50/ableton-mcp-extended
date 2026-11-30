@@ -93,8 +93,34 @@ def standard_tracks():
 class FakeSet:
     """The Remote Script's view of a Set, with an undo stack."""
 
-    def __init__(self, tracks=None, lag=0):
+    def __init__(
+        self,
+        tracks=None,
+        lag=0,
+        old_script=False,
+        identity_lies=None,
+        identity_script=None,
+        no_rename=False,
+        rename_fails=None,
+        rename_undoable=False,
+        list_lies=None,
+    ):
         self.tracks = tracks if tracks is not None else standard_tracks()
+        # What Song.View.detail_clip is: set by the UI when a clip is selected, never reset
+        # (Live keeps the last selected clip when something else is selected).
+        self.detail = None
+        self.old_script = old_script  # a Remote Script without get_detail_clip_identity
+        self.identity_lies = identity_lies  # (lane_index, clip_index) to report instead
+        # one entry per read of the identity: None for the true answer, or a dict of fields that
+        # replace it, or an Exception to raise
+        self.identity_script = list(identity_script or [])
+        self.identity_reads = 0
+        self.no_rename = no_rename  # a script that names the clip but cannot rename a lane
+        # which rename (1 = the temporary name, 2 = putting the name back) raises, or None
+        self.rename_fails = rename_fails
+        self.rename_undoable = rename_undoable  # a rename is a step of Live's undo history
+        self.list_lies = list_lies  # callable(listing) -> listing, after a rename
+        self.renames = []
         self.undo_stack = []
         self.lag = lag  # reads that still show the old Set after a change
         self.transport = {
@@ -133,9 +159,70 @@ class FakeSet:
         return self.tracks
 
     # -- the socket
+    def identity(self):
+        """The reply of get_detail_clip_identity for the clip the UI selected last."""
+        reply = {
+            "has_detail_clip": self.detail is not None,
+            "is_take_lane_clip": False,
+            "found": False,
+            "matches": 0,
+            "track_index": None,
+            "lane_index": None,
+            "clip_index": None,
+            "name": None,
+            "start": None,
+            "end": None,
+        }
+        if not self.no_rename:
+            reply["features"] = ["take_lane_rename"]
+        detail = self.detail
+        if detail is None:
+            return reply
+        reply["name"], reply["start"], reply["end"] = detail["name"], detail["start"], detail["end"]
+        if detail["kind"] == "take":
+            reply.update(
+                is_take_lane_clip=True,
+                found=True,
+                matches=1,
+                track_index=detail["track_index"],
+                lane_index=detail["lane_index"],
+                clip_index=detail["clip_index"],
+            )
+            if self.identity_lies is not None:
+                reply["lane_index"], reply["clip_index"] = self.identity_lies
+        return reply
+
     def send_command(self, name, params=None):
         params = dict(params or {})
         self.calls.append((name, params))
+        if name == "set_take_lane_name":
+            if self.old_script or self.no_rename:
+                raise RuntimeError("Unknown command: set_take_lane_name")
+            self.renames.append(dict(params))
+            if self.rename_fails == len(self.renames):
+                raise RuntimeError("Live refused the rename")
+            lane_ = self.tracks[params["track_index"]]["lanes"][params["lane_index"]]
+            if lane_["name"] != params["expect_lane_name"]:
+                raise RuntimeError(
+                    f"Take lane {params['lane_index']} is named '{lane_['name']}', "
+                    f"not '{params['expect_lane_name']}'"
+                )
+            if self.rename_undoable:
+                self.remember()
+            lane_["name"] = params["name"]
+            return {
+                "track_index": params["track_index"],
+                "lane_index": params["lane_index"],
+                "name": lane_["name"],
+            }
+        if name == "get_detail_clip_identity":
+            if self.old_script:
+                raise RuntimeError("Unknown command: get_detail_clip_identity")
+            n, self.identity_reads = self.identity_reads, self.identity_reads + 1
+            scripted = self.identity_script[n] if n < len(self.identity_script) else None
+            if isinstance(scripted, Exception):
+                raise scripted
+            return {**self.identity(), **(scripted or {})}
         view = self._view()
         if name == "list_tracks":
             return {
@@ -176,7 +263,7 @@ class FakeSet:
             }
         if name == "get_take_lanes":
             i = params["track_index"]
-            return {
+            listing = {
                 "track_index": i,
                 "take_lanes": [
                     {
@@ -189,6 +276,9 @@ class FakeSet:
                     for a, ln in enumerate(view[i]["lanes"])
                 ],
             }
+            if self.list_lies and self.renames:
+                listing = self.list_lies(listing)
+            return listing
         raise AssertionError(f"unexpected command {name}")
 
 
@@ -242,6 +332,7 @@ class FakeTakeLaneUI(FakeUI):
         click_offset=0.0,
         selected_lane=None,
         selection_restore_fails=False,
+        ui_names_hook=None,
         selected_text=None,
         scroll_range=None,
         **state,
@@ -270,6 +361,7 @@ class FakeTakeLaneUI(FakeUI):
         if selected_text:
             self.sel = {"kind": "text", "text": selected_text}
         self.selection_restore_fails = selection_restore_fails
+        self.ui_names_hook = ui_names_hook  # callable(names) -> the names the headers show
         self.shown_before = lanes_shown
         self.device_before = device_view
         self.scroll_before = scroll
@@ -289,7 +381,8 @@ class FakeTakeLaneUI(FakeUI):
 
     def _ui_names(self):
         names = [ln["name"] for ln in self._track()["lanes"]]
-        return list(reversed(names)) if self.reverse_lanes else names
+        names = list(reversed(names)) if self.reverse_lanes else names
+        return self.ui_names_hook(names) if self.ui_names_hook else names
 
     def _api_index(self, position):
         n = len(self._track()["lanes"])
@@ -315,6 +408,8 @@ class FakeTakeLaneUI(FakeUI):
         if sel["kind"] == "track":
             return f"selected on {sel['track']}, Track {self._number(sel['track'])} of {total}"
         lane_ = sel["lane"]
+        if lane_ == "Lane" and "lane_idx" in sel:
+            lane_ = str(sel["lane_idx"] + 1)  # Live words a default-named lane by its number
         owner = sel.get("in", self.track)
         return f"selected on Take Lane {lane_} in {owner}, Track {self._number(owner)} of {total}"
 
@@ -328,27 +423,27 @@ class FakeTakeLaneUI(FakeUI):
             return f"Timeline, 1 to 2, {sel['text']}"
         if sel["kind"] == "clip":
             t = f"Timeline, {fmt_bars(sel['start'])} to {fmt_bars(sel['end'])}, {self._where()}"
-            return t + f", 1 selected clip: {sel['name']}, Cursor at {fmt_bars(sel['end'])}"
+            return t + f", 1 selected clip: {sel['name'] or 'Untitled'}, Cursor at {fmt_bars(sel['end'])}"
         if sel["kind"] == "lane":
             return f"Timeline, 34, {self._where()}"
         if sel["kind"] == "main_clip":
             return (
                 f"Timeline, 1 to 2, selected on {self.track}, Track {self._number()} of {total}, "
-                f"1 selected clip: {sel['name']}, Cursor at 2"
+                f"1 selected clip: {sel['name'] or 'Untitled'}, Cursor at 2"
             )
         if sel["kind"] == "range":
             return (
                 f"Timeline, {fmt_bars(sel['start'])} to {fmt_bars(sel['end'])}, selected on "
-                f"{sel['lanes']} Lanes, 1 selected clip: {sel['name']}, Cursor at "
+                f"{sel['lanes']} Lanes, 1 selected clip: {sel['name'] or 'Untitled'}, Cursor at "
                 f"{fmt_bars(sel['end'])}, {self._where()}"
             )
         if sel["kind"] == "two":
             return (
                 f"Timeline, {fmt_bars(sel['start'])} to {fmt_bars(sel['end'])}, {self._where()}, "
-                f"2 selected clips: {sel['name']}, other"
+                f"2 selected clips: {sel['name'] or 'Untitled'}, other"
             )
         if sel["kind"] == "cursor":
-            return f"Timeline, 4, {self._where()}, Selection at clip end {sel['name']}"
+            return f"Timeline, 4, {self._where()}, Selection at clip end {sel['name'] or 'Untitled'}"
         return f"Timeline, 34, {self._where()}"
 
     # -- ops
@@ -428,12 +523,28 @@ class FakeTakeLaneUI(FakeUI):
             self.scroll = max(self.scroll_range[0], min(self.scroll_range[1], self.scroll))
         return {"ok": True, "scrolled": lines}
 
+    def _detail(self, kind, lane_index=None, clip_index=None, clip=None):
+        """Song.View.detail_clip follows a selected clip, a main-lane or a take-lane one."""
+        if clip is None:
+            return
+        self.model.detail = {
+            "kind": kind,
+            "track_index": self._number() - 1,
+            "lane_index": lane_index,
+            "clip_index": clip_index,
+            "name": clip["name"],
+            "start": clip["start_time"],
+            "end": clip["end_time"],
+        }
+
     def _select_item(self, position, clip=None):
         track = self._track()
-        lane_ = track["lanes"][self._api_index(position)]
+        lane_index = self._api_index(position)
+        lane_ = track["lanes"][lane_index]
         mode = self.select_lands_on
         if mode == "main_clip":
             self.sel = {"kind": "main_clip", "name": track["main"][0]["name"]}
+            self._detail("main", clip=track["main"][0])
             return
         if mode == "time_range":
             c = clip or {"name": "x", "start_time": 0.0, "end_time": 4.0}
@@ -450,14 +561,14 @@ class FakeTakeLaneUI(FakeUI):
             self.sel = {"kind": "track", "track": self.track}
             return
         if mode == "other_lane":
-            other = track["lanes"][(self._api_index(position) + 1) % len(track["lanes"])]
-            lane_ = other
+            lane_index = (lane_index + 1) % len(track["lanes"])
+            lane_ = track["lanes"][lane_index]
         lane_name = lane_["name"]
         if clip is None:
             self.sel = (
-                {"kind": "cursor", "lane": lane_name, "name": "x"}
+                {"kind": "cursor", "lane": lane_name, "lane_idx": lane_index, "name": "x"}
                 if mode == "nothing"
-                else {"kind": "lane", "lane": lane_name}
+                else {"kind": "lane", "lane": lane_name, "lane_idx": lane_index}
             )
             return
         if mode == "other_clip":
@@ -467,24 +578,28 @@ class FakeTakeLaneUI(FakeUI):
                 if (c["name"], c["start_time"], c["end_time"])
                 != (clip["name"], clip["start_time"], clip["end_time"])
             )
+        clip_index = next((i for i, c in enumerate(lane_["clips"]) if c is clip or c == clip), None)
+        base = {"lane": lane_name, "lane_idx": lane_index, "clip_idx": clip_index}
         if mode == "nothing":
-            self.sel = {"kind": "cursor", "lane": lane_name, "name": clip["name"]}
+            self.sel = {"kind": "cursor", "name": clip["name"], **base}
         elif mode == "two":
             self.sel = {
                 "kind": "two",
-                "lane": lane_name,
                 "name": clip["name"],
                 "start": clip["start_time"],
                 "end": clip["end_time"],
+                **base,
             }
         else:
             self.sel = {
                 "kind": "clip",
-                "lane": lane_name,
                 "name": clip["name"],
                 "start": clip["start_time"],
                 "end": clip["end_time"],
+                **base,
             }
+            if clip_index is not None:
+                self._detail("take", lane_index, clip_index, clip)
 
     def op_tl_click(self, track_name, occurrence, x, y):
         frame = self._frame()
@@ -509,12 +624,14 @@ class FakeTakeLaneUI(FakeUI):
                         self.sel = {
                             "kind": "cursor",
                             "lane": self._track()["lanes"][self._api_index(position)]["name"],
+                            "lane_idx": self._api_index(position),
                             "name": clip["name"],
                         }
                     return {"ok": True, "clicked": [x, y]}
             self.sel = {
                 "kind": "lane",
                 "lane": self._track()["lanes"][self._api_index(position)]["name"],
+                "lane_idx": self._api_index(position),
             }
             return {"ok": True, "clicked": [x, y]}
         return {"ok": True, "clicked": [x, y]}
@@ -560,21 +677,13 @@ class FakeTakeLaneUI(FakeUI):
             self.model.undo_stack.pop()
         else:
             if sel["kind"] == "lane":
-                track["lanes"] = [ln for ln in track["lanes"] if ln["name"] != sel["lane"]]
+                del track["lanes"][sel["lane_idx"]]
             elif sel["kind"] in ("clip", "two"):
-                lane_ = next(ln for ln in track["lanes"] if ln["name"] == sel["lane"])
-                hit = (sel["name"], sel["start"], sel["end"])
-                keep = [
-                    c
-                    for c in lane_["clips"]
-                    if (c["name"], c["start_time"], c["end_time"]) != hit
-                ]
+                lane_ = track["lanes"][sel["lane_idx"]]
+                hit = sel["clip_idx"]
+                keep = [c for i, c in enumerate(lane_["clips"]) if i != hit]
                 if do == "wrong_clip":
-                    keep = [
-                        c
-                        for c in lane_["clips"]
-                        if (c["name"], c["start_time"], c["end_time"]) == hit
-                    ]
+                    keep = [lane_["clips"][hit]]
                 if do == "two_clips":
                     keep = keep[1:]
                 lane_["clips"] = keep

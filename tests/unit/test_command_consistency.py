@@ -173,3 +173,40 @@ def test_no_read_command_the_mcp_sends_is_modifying(sent_by_tool):
     misclassified = sorted(reads & set(connection.MODIFYING_COMMANDS))
     assert not misclassified, (
         "Read commands listed as modifying: {0}".format(misclassified))
+
+
+def _commands_the_delete_module_sends():
+    """Every command name the take-lane delete module passes to send_command, found in its source."""
+    import ast
+
+    from MCP_Server import live_take_lane_delete as module
+
+    tree = ast.parse(inspect.getsource(module))
+    sent = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "send_command" and node.args):
+            first = node.args[0]
+            if isinstance(first, ast.Constant):
+                sent.add(first.value)
+            elif isinstance(first, ast.Name):
+                sent.add(getattr(module, first.id))
+    return module, sent
+
+
+def test_delete_module_commands_are_all_declared():
+    module, sent = _commands_the_delete_module_sends()
+    assert sent == set(module.REMOTE_COMMANDS), (
+        "The delete module sends {0}, declares {1}".format(sorted(sent), sorted(module.REMOTE_COMMANDS)))
+
+
+def test_delete_module_commands_are_classified_truthfully():
+    module, sent = _commands_the_delete_module_sends()
+    writes = {c for c in sent if not _is_read(c)}
+    assert writes == {module.RENAME_COMMAND}, writes
+    assert writes <= set(connection.MODIFYING_COMMANDS)
+    assert writes <= set(MAIN_THREAD_COMMANDS)
+    reads = sent - writes
+    assert module.IDENTITY_COMMAND in reads
+    assert not reads & set(connection.MODIFYING_COMMANDS)
+    assert not reads & set(MAIN_THREAD_COMMANDS)
