@@ -65,14 +65,6 @@ IDENTITY_COMMAND = "get_detail_clip_identity"
 RENAME_COMMAND = "set_take_lane_name"
 RENAME_FEATURE = "take_lane_rename"
 TEMP_NAME_PREFIX = "mcp-delete-"
-# Every Remote Script command this module sends (tests check each is classified truthfully).
-REMOTE_COMMANDS = (
-    "get_arrangement_info",
-    "get_arrangement_clip_notes",
-    "get_take_lanes",
-    IDENTITY_COMMAND,
-    RENAME_COMMAND,
-)
 # After the temporary name is set the lane headers take a moment to show it.
 HEADER_ATTEMPTS = 6
 HEADER_POLL_SECONDS = 0.4
