@@ -95,7 +95,7 @@ from MCP_Server.app import mcp
 import MCP_Server.tools
 names = {tool.name for tool in asyncio.run(mcp.list_tools())}
 assert 'list_take_lanes' in names
-assert not {'delete_take_lane_clip', 'delete_take_lane'} & names
+assert {'delete_take_lane_clip', 'delete_take_lane'} <= names
 print('take lane tools registered')
 '''], cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
