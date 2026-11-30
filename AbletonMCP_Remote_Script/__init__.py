@@ -45,6 +45,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
+    "set_take_lane_name",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -279,6 +280,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_recording_status()
             elif command_type == "get_take_lanes":
                 response["result"] = self._list_take_lanes(params)
+            elif command_type == "get_detail_clip_identity":
+                response["result"] = self._detail_clip_identity()
             elif command_type == "list_tracks":
                 response["result"] = self._list_tracks(
                     params.get("include_returns", True),
@@ -435,6 +438,8 @@ class AbletonMCP(ControlSurface):
                             self._run_steps(self._sample_automation(params),
                                             response_queue)
                             return
+                        elif command_type == "set_take_lane_name":
+                            result = self._set_take_lane_name(params)
                         elif command_type == "set_device_parameter":
                             ti = params.get("track_index", 0)
                             di = params.get("device_index", 0)
@@ -2564,6 +2569,70 @@ class AbletonMCP(ControlSurface):
                      "clips": [self._take_lane_clip_info(clip, j)
                                for j, clip in enumerate(lane.arrangement_clips)]}
                     for i, lane in enumerate(track.take_lanes)]}
+
+    def _set_take_lane_name(self, params):
+        """Rename one take lane, and nothing else (the name is all this command can change).
+
+        Only a lane whose current name is ``expect_lane_name`` is renamed, so a stale request
+        cannot rename a lane it did not mean. The reply is the name read back.
+        """
+        track = self._take_lane_track(params)
+        lanes = list(track.take_lanes)
+        lane_index = params.get("lane_index")
+        if (isinstance(lane_index, bool) or not isinstance(lane_index, int)
+                or not 0 <= lane_index < len(lanes)):
+            raise IndexError("Take lane index {0} out of range (the track has {1})".format(
+                lane_index, len(lanes)))
+        name, expect = params.get("name"), params.get("expect_lane_name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-empty string")
+        if not isinstance(expect, str):
+            raise ValueError("expect_lane_name must be the lane's current name")
+        lane = lanes[lane_index]
+        if lane.name != expect:
+            raise ValueError("Take lane {0} is named '{1}', not '{2}'".format(
+                lane_index, lane.name, expect))
+        lane.name = name
+        return {"track_index": list(self._song.tracks).index(track),
+                "lane_index": lane_index, "name": lane.name}
+
+    def _detail_clip_identity(self):
+        """Which take-lane clip Song.View.detail_clip is, by object identity (read-only).
+
+        Live shows the clip that was just selected in the Arrangement as the detail clip.
+        Names and spans cannot tell two copies apart, so the clip is looked up in every
+        track's take lanes by identity: the reply names its track, lane and clip index (all
+        0-based, as get_take_lanes numbers them). ``is_take_lane_clip`` is false for a
+        main-lane clip, and ``found`` is false when a take-lane clip is in no listed lane.
+        Nothing is written.
+        """
+        song = self._song
+        detail = song.view.detail_clip
+        reply = {"features": ["take_lane_rename"],
+                 "has_detail_clip": detail is not None, "is_take_lane_clip": False,
+                 "found": False, "matches": 0, "track_index": None,
+                 "lane_index": None, "clip_index": None,
+                 "name": None, "start": None, "end": None}
+        if detail is None:
+            return reply
+        reply["name"] = self._safe_attr(detail, "name")
+        reply["start"] = self._safe_attr(detail, "start_time")
+        reply["end"] = self._safe_attr(detail, "end_time")
+        reply["is_take_lane_clip"] = self._safe_attr(
+            detail, "is_take_lane_clip", False) is True
+        if not reply["is_take_lane_clip"]:
+            return reply
+        hits = []
+        for track_index, track in enumerate(song.tracks):
+            for lane_index, lane in enumerate(self._safe_attr(track, "take_lanes", None) or []):
+                for clip_index, clip in enumerate(lane.arrangement_clips):
+                    if clip is detail or clip == detail:
+                        hits.append((track_index, lane_index, clip_index))
+        reply["matches"] = len(hits)
+        if len(hits) == 1:
+            reply["found"] = True
+            reply["track_index"], reply["lane_index"], reply["clip_index"] = hits[0]
+        return reply
 
     def _delete_arrangement_clip(self, track_index, clip_index=None, clip_name=None):
         """Delete an arrangement clip."""

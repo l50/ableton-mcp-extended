@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 _PRELUDE = r"""
 var WORLD = JSON.parse(process.argv[2]);
-var LOG = {pressed: [], clicked: [], keys: [], events: [], warps: [], frontmost_set: 0, menu_opened: []};
+var LOG = {pressed: [], clicked: [], keys: [], events: [], warps: [], frontmost_set: 0, menu_opened: [], menu_rows: []};
 var STATE = {title: WORLD.title, popup: null, shown: WORLD.shown, device: WORLD.device,
              lastRow: null};
 function delay() {}
@@ -56,12 +56,21 @@ function wrap(spec, parent) {
     if (n === 'AXShowMenu' && spec.menu) {
       STATE.popup = spec.menu; STATE.lastRow = spec.label;
       LOG.menu_opened.push(spec.label);
+      LOG.menu_rows.push(spec.pos ? spec.pos[1] : null);
       if (WORLD.menu_select) STATE.title = WORLD.menu_select[spec.label] || STATE.title;
       if (WORLD.menu_never_opens) STATE.popup = null;
     }
   }}; }};
   o.kids = (spec.kids || []).map(function (k) { return wrap(k, o); });
-  o.uiElements = function () { return o.kids; };
+  // JXA hands back references by NAME where an element has one: siblings that share a name all
+  // resolve to the first of them. el.uiElements[i] is the i-th child itself.
+  o.uiElements = function () {
+    return o.kids.map(function (k) {
+      var first = o.kids.filter(function (x) { return x.spec.name && x.spec.name === k.spec.name; })[0];
+      return first || k;
+    });
+  };
+  o.kids.forEach(function (k, i) { o.uiElements[i] = k; });
   o.entireContents = function () {
     var out = [];
     (function walk(list) { list.forEach(function (c) { out.push(c); walk(c.kids); }); })(o.kids);
@@ -702,3 +711,36 @@ def test_select_track_clicks_the_part_of_the_row_above_the_main_track():
     refused = drive("tl_select_track", world(sliver), **on("TL test"))
     assert refused["ok"] is False and "too little to click on safely" in refused["error"]
     assert refused["_log"]["events"] == []
+
+
+# ── header rows that share a name ────────────────────────────────
+
+
+def same_named_rows():
+    return [
+        track_row("TL id", -48),
+        lane_row("Lane", 190),
+        lane_row("Lane", 255),
+        lane_row("Lane", 320),
+        main_row(),
+    ]
+
+
+def test_same_named_lanes_report_their_own_rows_not_the_first_ones():
+    reply = drive("tl_state", world(same_named_rows(), shown=True), **on("TL id"))
+    assert reply["lane_names"] == ["Lane", "Lane", "Lane"]
+    assert [r["y"] for r in reply["lane_rows"]] == [190, 255, 320]
+
+
+def test_same_named_tracks_report_their_own_rows():
+    rows = [track_row("Gtr", 0), lane_row("A", 100), track_row("Gtr", 200), lane_row("B", 300)]
+    reply = drive("tl_state", world(rows), **{"track_name": "Gtr", "occurrence": 1})
+    assert reply["lane_names"] == ["B"] and reply["track_row"]["y"] == 200
+
+
+@pytest.mark.parametrize("position,y", [(0, 190), (1, 255), (2, 320)])
+def test_same_named_lanes_open_the_menu_of_the_row_asked_for(position, y):
+    w = world(same_named_rows(), shown=True)
+    reply = drive("tl_select_lane", w, **on("TL id", lane_position=position, lane_name="Lane"))
+    assert reply["ok"] is True, reply
+    assert reply["_log"]["menu_rows"] == [y]

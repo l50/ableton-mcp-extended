@@ -173,3 +173,68 @@ def test_no_read_command_the_mcp_sends_is_modifying(sent_by_tool):
     misclassified = sorted(reads & set(connection.MODIFYING_COMMANDS))
     assert not misclassified, (
         "Read commands listed as modifying: {0}".format(misclassified))
+
+
+def _commands_the_delete_module_sends():
+    from MCP_Server import live_take_lane_delete as module
+    from tests.unit.take_lane_fakes import (
+        FakeSet,
+        FakeTakeLaneUI,
+        lane,
+        midi_clip,
+        standard_tracks,
+    )
+
+    tracks = standard_tracks()
+    tracks[0]["lanes"] = [
+        lane("Lane", [midi_clip("Take", 0, 4)]),
+        lane("Lane", [midi_clip("Take", 0, 4)]),
+        lane("Lane"),
+    ]
+    model = FakeSet(tracks=tracks)
+    ui = FakeTakeLaneUI(model, device_view=False)
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    clip_reply = module.delete_take_lane_clip(
+        "Test",
+        1,
+        1,
+        driver=ui,
+        live=model,
+        armed_reader=lambda: [],
+        sleep=sleep,
+        clock=lambda: now[0],
+    )
+    assert clip_reply["ok"] is True, clip_reply
+    lane_reply = module.delete_take_lane(
+        "Test",
+        3,
+        driver=ui,
+        live=model,
+        armed_reader=lambda: [],
+        sleep=sleep,
+        clock=lambda: now[0],
+    )
+    assert lane_reply["ok"] is True, lane_reply
+    return module, {name for name, _ in model.calls}
+
+
+def test_delete_module_commands_are_classified_truthfully():
+    module, sent = _commands_the_delete_module_sends()
+    writes = {c for c in sent if not _is_read(c)}
+    assert writes == {module.RENAME_COMMAND}, writes
+    assert writes <= set(connection.MODIFYING_COMMANDS)
+    assert writes <= set(MAIN_THREAD_COMMANDS)
+    reads = sent - writes
+    assert {
+        "list_tracks",
+        "get_arrangement_info",
+        "get_arrangement_clip_notes",
+        "get_take_lanes",
+        module.IDENTITY_COMMAND,
+    } <= reads
+    assert not reads & set(connection.MODIFYING_COMMANDS)
+    assert not reads & set(MAIN_THREAD_COMMANDS)

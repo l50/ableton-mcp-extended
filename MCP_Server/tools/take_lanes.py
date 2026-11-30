@@ -80,10 +80,25 @@ _DELETE_REPLY = """
     Undo, read back, and reported as a failure. The take-lane view, the selection and keyboard
     focus are put back as found.
 
+    Same-named lanes and unnamed clips: Live describes a selection by names, which cannot tell
+    two lanes called "Lane" or a clip that reads "Untitled" apart from others. A clip is proven
+    by object identity too (the Remote Script's get_detail_clip_identity names the track, take
+    lane and clip that is selected), so a clip of a lane that shares its name, or a clip with no
+    name, is deleted only when that is exactly the requested clip. An empty lane that shares its
+    name is given a unique temporary name for the moment of its deletion (read back in the
+    listing and in the lane headers, then proven in the selection), and its original name is put
+    back on every path that does not end with the lane deleted. After a successful delete,
+    one Edit > Undo step brings the lane back under that temporary name and a second step
+    puts its own name back. These two proofs need the newer
+    Remote Script: with the older one, such requests are refused, touching nothing, and the
+    message says so.
+
     Returns JSON: {ok, tool, track: {number, name}, lane: {number, name}, clip?, lane_position,
-    selection_read_back, delete_sent, take_lanes_before, take_lanes_after, main_lane_unchanged,
-    other_tracks_unchanged, undo?, view, item_selection, focus, selection_cleared,
-    transport_unchanged, clean, warnings, steps, error?}. Lane and clip numbers are 1-based and
+    identity_available, selection_read_back (with identity for a clip), selection_identity?,
+    temp_name? {temp, original, restored, note}, delete_sent, take_lanes_before,
+    take_lanes_after, main_lane_unchanged, other_tracks_unchanged, undo?, view,
+    item_selection, focus, selection_cleared, transport_unchanged, clean, warnings, steps,
+    error?}. Lane and clip numbers are 1-based and
     shift after a delete: list_take_lanes again before the next one. take_lanes_after is what
     Live shows, never what was asked for.
 """
