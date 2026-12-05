@@ -439,6 +439,33 @@ class TestPlacesAndRootsUriLoading:
         assert (result["device_name"], result["device_index"]) == ("Chill Riff", 0)
 
     @pytest.mark.parametrize(
+        "simpler_name,sample_path,loads",
+        [
+            ("Kick", None, False),
+            ("Kick", "/samples/Kick.wav", False),
+            ("Chill Riff", "/samples/Other Take.wav", False),
+            ("Simpler", "/music/Northwind Vault/Riffs/Chill Riff.wav", True),
+        ],
+    )
+    def test_unchanged_simpler_counts_only_when_it_holds_the_loaded_file(
+        self, simpler_name: str, sample_path: str | None, loads: bool
+    ):
+        simpler = Device(simpler_name, "OriginalSimpler", "Simpler", device_type=1)
+        if sample_path is not None:
+            simpler.sample = types.SimpleNamespace(file_path=sample_path)
+        keys = make_midi_track("Simpler Keys", (simpler,))
+        script, browser, _ = make_wired_script([keys])
+        browser.load_item.side_effect = lambda _item: None
+        uri = "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+
+        if loads:
+            result = script._load_browser_item(0, uri)
+            assert (result["created"], result["device_index"]) == ("device", 0)
+        else:
+            with pytest.raises(ValueError, match="did not place a clip or device"):
+                script._load_browser_item(0, uri)
+
+    @pytest.mark.parametrize(
         "browse_path,track_idx,expected_substring",
         [
             ("User Library/Presets", 1, "as device 'Velvet Pad' (device 1)"),
@@ -752,12 +779,30 @@ class TestPlacesAndRootsUriLoading:
 
         assert script._find_browser_item_by_uri(browser, "userfolder:/elsewhere#Ghost.wav") is None
         assert script._find_browser_item_by_uri(browser, "query:LivePacks#Core:Missing.adg") is None
-        assert not {"Instruments", "Audio Effects", "Drums", "User Library"} & set(visited)
 
         visited.clear()
         found = script._find_browser_item_by_uri(browser, "query:Synths#Operator")
         assert found.name == "Operator"
         assert set(visited) == {"Instruments"}
+
+    def test_userfolder_item_loads_when_folder_uri_is_not_a_prefix_of_its_uri(self):
+        script, browser, _ = make_wired_script([make_midi_track("Keys")])
+        browser.user_folders[0].uri = "userfolder:/music/Northwind Vault/"
+        uri = "userfolder:/music/Northwind%20Vault#Presets:Amber%20Lead.adv"
+
+        result = script._load_browser_item(0, uri)
+
+        assert (result["uri"], result["created"]) == (uri, "device")
+
+    def test_user_library_query_item_loads_from_outside_the_user_library_root(self):
+        script, browser, _ = make_wired_script([make_midi_track("Keys")])
+        presets = browser.user_library.children.pop(0)
+        browser.user_folders[0].children.append(presets)
+        uri = "query:UserLibrary#Presets:Velvet%20Pad.adv"
+
+        result = script._load_browser_item(0, uri)
+
+        assert (result["uri"], result["created"]) == (uri, "device")
 
     def test_screen_access_guard_stays_active_in_unit_tests(self):
         with pytest.raises(ScreenAccessBlocked):

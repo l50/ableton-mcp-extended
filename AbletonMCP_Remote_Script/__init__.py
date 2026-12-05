@@ -2267,6 +2267,15 @@ class AbletonMCP(ControlSurface):
             result["file_path"] = getattr(clip, "file_path", None)
         return result
 
+    def _simpler_holds_file(self, device, file_name):
+        """Whether *device* is a Simpler holding the audio file named *file_name*."""
+        if getattr(device, "class_name", None) != "OriginalSimpler":
+            return False
+        sample_path = getattr(getattr(device, "sample", None), "file_path", None)
+        if sample_path:
+            return str(sample_path).replace("\\", "/").rsplit("/", 1)[-1] == file_name
+        return getattr(device, "name", None) == file_name.rsplit(".", 1)[0]
+
     def _load_with_session_view(self, app, item):
         """Run browser.load_item(item) with Session view active so clip/Simpler drops take."""
         app_view = getattr(app, "view", None)
@@ -2354,7 +2363,10 @@ class AbletonMCP(ControlSurface):
                 if after_ids != before_ids:
                     added = self._added_device_indices(before_ids, after_ids)
                 else:
-                    added = [i for i, (_, cls) in enumerate(after_ids) if cls == "OriginalSimpler"][:1]
+                    added = [
+                        i for i, device in enumerate(track.devices)
+                        if self._simpler_holds_file(device, item_name)
+                    ][:1]
                 if not after_ids or not added:
                     raise ValueError(
                         "Cannot load audio file '{0}' onto MIDI track '{1}': "
@@ -2663,19 +2675,12 @@ class AbletonMCP(ControlSurface):
     def _browser_uri_roots(self, browser, uri):
         """Browser roots searched for a URI.
 
-        A userfolder: URI searches only the Places folders whose URI begins it,
-        and a User Library, Current Project or Packs query: URI only that root.
-        Other URIs search built-in categories, Places, then other browser roots.
+        The roots the URI names come first: for a userfolder: URI the Places
+        folders whose URI begins it, and for a User Library, Current Project or
+        Packs query: URI that root. Built-in categories, Places, then other
+        browser roots follow.
         """
-        uri_text = str(uri or "")
-        if uri_text.startswith("userfolder:"):
-            folders = [folder for folder, _ in self._browser_user_folders(browser)]
-            return [f for f in folders if getattr(f, "uri", None) and uri_text.startswith(f.uri)]
-        for prefix, root_name in self._PLACES_QUERY_URI_ROOTS:
-            if uri_text.startswith(prefix):
-                item, _ = self._resolve_places_root_attr(browser, root_name)
-                return [item] if item is not None else []
-
+        named = []
         builtin = []
         places = []
         others = []
@@ -2685,6 +2690,16 @@ class AbletonMCP(ControlSurface):
             if item is not None and id(item) not in seen_ids:
                 seen_ids.add(id(item))
                 group.append(item)
+
+        uri_text = str(uri or "")
+        if uri_text.startswith("userfolder:"):
+            for folder, _ in self._browser_user_folders(browser):
+                folder_uri = getattr(folder, "uri", None)
+                if folder_uri and uri_text.startswith(folder_uri):
+                    add(named, folder)
+        for prefix, root_name in self._PLACES_QUERY_URI_ROOTS:
+            if uri_text.startswith(prefix):
+                add(named, self._resolve_places_root_attr(browser, root_name)[0])
 
         for attr in self._BUILTIN_BROWSER_CATEGORIES:
             try:
@@ -2718,7 +2733,7 @@ class AbletonMCP(ControlSurface):
             ):
                 add(others, candidate)
 
-        return builtin + places + others
+        return named + builtin + places + others
 
     def _find_browser_item_by_uri(self, browser_or_item, uri, max_depth=10, current_depth=0):
         """Find a browser item by its URI across categories, Places roots and Places folders."""
