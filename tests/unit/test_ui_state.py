@@ -16,10 +16,15 @@ from MCP_Server import live_ui_state as u  # noqa: E402
 from tests.unit.ui_fakes import FakeUI, raw_window  # noqa: E402
 
 ARMED = [{"index": 1, "name": "Guitar", "arm": True}]
+SELECTED = {"index": 2, "name": "Bass"}
 
 
 def state_of(**over):
-    return u.read_ui_state(FakeUI(**over), armed_reader=lambda: ARMED)
+    return u.read_ui_state(
+        FakeUI(**over),
+        armed_reader=lambda: ARMED,
+        selected_track_reader=lambda: SELECTED,
+    )
 
 
 def refusal(**over):
@@ -52,6 +57,7 @@ def test_state_shape_has_every_field_the_issue_names():
         "session_record": False, "overdub": False, "loop": False,
         "punch_in": False, "punch_out": False}
     assert state["armed_tracks"] == ARMED
+    assert state["selected_track"] == SELECTED
     assert state["time_selection"] == {"present": False}
     assert state["set"] == {"window_title": "Set", "path": "/Users/me/Set.als"}
     assert state["safe_to_drive"] is True and state["unsafe_reasons"] == []
@@ -62,6 +68,7 @@ def test_state_shape_when_live_is_not_running():
     assert state["running"] is False and state["safe_to_drive"] is False
     assert state["unsafe_reasons"] == ["Ableton Live is not running"]
     assert state["dialogs"] == [] and state["armed_tracks"] is None
+    assert state["selected_track"] is None and state["selected_track_error"] == "Live is not running"
     assert state["transport"]["playing"] is None and state["transport"]["recording"] is None
 
 
@@ -280,6 +287,44 @@ def test_armed_tracks_none_when_no_reader_is_given():
 
 def test_armed_tracks_empty_list_when_nothing_is_armed():
     assert u.read_ui_state(FakeUI(), armed_reader=lambda: [])["armed_tracks"] == []
+
+
+# ── selected track ───────────────────────────────────────────────
+
+
+def test_selected_track_comes_from_the_reader():
+    assert state_of()["selected_track"] == SELECTED
+
+
+def test_selected_track_none_with_a_reason_when_the_socket_fails():
+    def broken():
+        raise ConnectionError("Live is not answering on port 9877")
+
+    state = u.read_ui_state(FakeUI(), armed_reader=lambda: [], selected_track_reader=broken)
+    assert state["selected_track"] is None
+    assert "Live is not answering on port 9877" in state["selected_track_error"]
+    assert state["safe_to_drive"] is True
+
+
+def test_selected_track_none_when_no_reader_is_given():
+    state = u.read_ui_state(FakeUI())
+    assert state["selected_track"] is None and "Remote Script" in state["selected_track_error"]
+
+
+def test_selected_track_none_without_error_when_reader_returns_none():
+    state = u.read_ui_state(FakeUI(), armed_reader=lambda: [], selected_track_reader=lambda: None)
+    assert state["selected_track"] is None
+    assert "selected_track_error" not in state
+
+
+def test_selected_track_error_when_accessibility_fails():
+    class Busy:
+        def call(self, op, **params):
+            return {"ok": False, "error": "timed out"}
+
+    state = u.read_ui_state(Busy(), armed_reader=lambda: [], selected_track_reader=lambda: SELECTED)
+    assert state["selected_track"] is None
+    assert state["selected_track_error"] == "Live's UI could not be read"
 
 
 # ── unreadable ───────────────────────────────────────────────────

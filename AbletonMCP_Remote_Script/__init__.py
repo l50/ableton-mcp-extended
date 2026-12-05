@@ -41,7 +41,7 @@ MAIN_THREAD_COMMANDS = (
     "set_arrangement_clip_end", "split_arrangement_clip",
     "set_device_parameter", "set_device_enabled",
     "delete_device", "navigate_preset",
-    "delete_track",
+    "delete_track", "select_track",
     "set_track_volume", "set_track_panning",
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
@@ -283,6 +283,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_track_routing_options(params)
             elif command_type == "get_recording_status":
                 response["result"] = self._get_recording_status()
+            elif command_type == "get_selected_track":
+                response["result"] = self._get_selected_track()
             elif command_type == "get_take_lanes":
                 response["result"] = self._list_take_lanes(params)
             elif command_type == "get_detail_clip_identity":
@@ -502,6 +504,9 @@ class AbletonMCP(ControlSurface):
                         elif command_type == "delete_track":
                             ti = params.get("track_index", 0)
                             result = self._delete_track(ti)
+                        elif command_type == "select_track":
+                            ti = params.get("track_index")
+                            result = self._select_track(ti)
                         elif command_type == "set_track_volume":
                             ti = params.get("track_index", 0)
                             volume = params.get("volume", 0.85)
@@ -855,6 +860,50 @@ class AbletonMCP(ControlSurface):
             return result
         except Exception as e:
             self.log_message("Error setting track name: " + str(e))
+            raise
+
+    def _get_selected_track(self):
+        """Return the currently selected track without changing anything."""
+        try:
+            view = self._safe_attr(self._song, "view")
+            track = (self._safe_attr(view, "selected_track")
+                     if view is not None else None)
+            if track is None:
+                return {"selected_track": None}
+            return {"selected_track": self._track_ref(track)}
+        except Exception as e:
+            self.log_message("Error getting selected track: " + str(e))
+            raise
+
+    def _select_track(self, track_index):
+        """Select a session track by 0-based index and read it back."""
+        try:
+            if isinstance(track_index, bool) or not isinstance(track_index, int):
+                raise ValueError("track_index must be an integer")
+            tracks = list(self._song.tracks)
+            if track_index < 0 or track_index >= len(tracks):
+                range_hint = " (1-{0})".format(len(tracks)) if tracks else ""
+                raise IndexError(
+                    "track_index {0} is out of range: the Set has {1} "
+                    "track(s){2}".format(
+                        track_index + 1, len(tracks), range_hint))
+            target = tracks[track_index]
+            self._song.view.selected_track = target
+            selected = self._song.view.selected_track
+            if selected != target:
+                actual = (self._track_ref(selected)
+                          if selected is not None else None)
+                if actual is not None and "index" in actual:
+                    # Report the actual track in the same 1-based numbering
+                    # as the requested track_index.
+                    actual["index"] += 1
+                raise RuntimeError(
+                    "Live did not select track '{0}' (track_index {1}); "
+                    "selected track is {2}".format(
+                        target.name, track_index + 1, actual))
+            return {"selected_track": self._track_ref(selected)}
+        except Exception as e:
+            self.log_message("Error selecting track: " + str(e))
             raise
 
     def _get_track_volume(self, track_index):

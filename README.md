@@ -36,7 +36,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Manage scenes: create, delete, rename, and fire.
 
 * **Track Management:**
-    * Create, rename, and get detailed information for MIDI and audio tracks.
+    * Create, rename, select (`select_track`), and get detailed information for MIDI and audio tracks. `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change.
     * Control track properties: volume, panning, mute, solo, and arm.
     * Set a track's input type/channel and monitoring (In/Auto/Off) by the names Live shows.
     * Address tracks by number, name, or return letter, with an `expect_name` guard so a write fails instead of hitting the wrong track.
@@ -81,7 +81,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * These drive Live's Export Audio/Video dialog through macOS UI scripting. See [Exporting audio and video](#exporting-audio-and-video-macos) for the requirements.
 
 * **UI state, selection and saving (macOS):**
-    * Read what Live's UI is doing with `get_ui_state`: Key Map and MIDI Map mode, open dialogs and their text, which view has focus, the transport, armed tracks and whether the Arrangement has a time selection.
+    * Read what Live's UI is doing with `get_ui_state`: Key Map and MIDI Map mode, open dialogs and their text, which view has focus, the transport, armed tracks, the selected track and whether the Arrangement has a time selection.
     * Remove a leftover time selection with `clear_selection`, which uses a menu command (no click in a lane) and checks the transport afterwards.
     * Save the open Set with `save_set` (returns the path and the file's new modification time) or to a new file with `save_set_as`. They run only when called.
     * Edit time across every track with `insert_time`, `delete_time`, `cut_time`, `paste_time` and `duplicate_time`: Live's own Insert Silence, Delete Time, Cut Time, Paste Time and Duplicate Time, which move clips, locators, tempo and track automation together. See [Time edits](#time-edits-macos).
@@ -236,7 +236,7 @@ Example mcp-config.json:
 
 ## UI state and safety (macOS)
 
-Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time selection are not in Live's Remote Script API, so `get_ui_state` reads them through macOS accessibility (the same Accessibility and Automation permissions as the export tools). Armed tracks come from Live itself.
+Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time selection are not in Live's Remote Script API, so `get_ui_state` reads them through macOS accessibility (the same Accessibility and Automation permissions as the export tools). Armed tracks and the selected track come from Live itself.
 
 `get_ui_state` reports and never refuses. Its `safe_to_drive` is false, with the reasons in `unsafe_reasons`, in Key Map or MIDI Map mode, with any dialog open (the Export dialog, the Save panel, "Save changes?", the crash-recovery prompt and Live's other prompts), while playing or recording, with Computer MIDI Keyboard on, or when something could not be read. A value accessibility cannot tell apart is `null`, never a guess: for example `time_selection.present` is `null` while a view other than the Arrangement has focus. After a crash Live shows a "Report a Crash" help panel in its Learn View; that is a view, not a dialog, so `get_ui_state` reports it as `crash_report_panel: true` without treating the UI as unsafe.
 

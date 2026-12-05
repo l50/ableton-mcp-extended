@@ -26,15 +26,21 @@ CTX = MagicMock()
 
 
 class FakeAbleton:
-    def __init__(self, armed=None, fail=None):
+    def __init__(self, armed=None, selected=None, fail=None, fail_commands=None):
         self.armed = armed if armed is not None else []
+        self.selected = selected
         self.fail = fail
+        self.fail_commands = dict(fail_commands or {})
         self.calls = []
 
     def send_command(self, command_type, params=None):
         self.calls.append(command_type)
+        if command_type in self.fail_commands:
+            raise self.fail_commands[command_type]
         if self.fail:
             raise self.fail
+        if command_type == "get_selected_track":
+            return {"selected_track": self.selected}
         return {"armed_tracks": self.armed}
 
 
@@ -74,12 +80,47 @@ def test_registered_tools_return_json_and_refuse_unsafe_state(monkeypatch, tmp_p
 
 
 def test_get_ui_state_returns_the_state_with_armed_tracks_one_based(live):
-    fake = FakeAbleton(armed=[{"index": 0, "name": "Guitar", "arm": True}])
+    fake = FakeAbleton(
+        armed=[{"index": 0, "name": "Guitar", "arm": True}],
+        selected={"index": 1, "name": "Bass"},
+    )
     with patch.object(connection, "get_ableton_connection", return_value=fake):
         out = json.loads(tools.ui_state.get_ui_state(CTX))
     assert out["ok"] is True and out["safe_to_drive"] is True
     assert out["armed_tracks"] == [{"index": 1, "name": "Guitar", "arm": True}]
-    assert fake.calls == ["get_recording_status"]
+    assert out["selected_track"] == {"index": 2, "name": "Bass"}
+    assert fake.calls == ["get_recording_status", "get_selected_track"]
+
+
+@pytest.mark.parametrize(
+    "wire, expected",
+    [
+        ({"return_track": "A", "name": "A-Reverb"}, {"return_track": "A", "name": "A-Reverb"}),
+        ({"master": True, "name": "Main"}, {"master": True, "name": "Main"}),
+        (None, None),
+    ],
+    ids=["return_track", "master", "none"],
+)
+def test_get_ui_state_reports_non_session_or_missing_selected_track(live, wire, expected):
+    fake = FakeAbleton(selected=wire)
+    with patch.object(connection, "get_ableton_connection", return_value=fake):
+        out = json.loads(tools.ui_state.get_ui_state(CTX))
+    assert out["ok"] is True
+    assert out["selected_track"] == expected
+    assert "selected_track_error" not in out
+
+
+def test_get_ui_state_keeps_armed_tracks_when_get_selected_track_fails(live):
+    fake = FakeAbleton(
+        armed=[{"index": 0, "name": "Guitar", "arm": True}],
+        fail_commands={"get_selected_track": RuntimeError("Unknown command: get_selected_track")},
+    )
+    with patch.object(connection, "get_ableton_connection", return_value=fake):
+        out = json.loads(tools.ui_state.get_ui_state(CTX))
+    assert out["ok"] is True
+    assert out["armed_tracks"] == [{"index": 1, "name": "Guitar", "arm": True}]
+    assert out["selected_track"] is None
+    assert "Unknown command: get_selected_track" in out["selected_track_error"]
 
 
 def test_get_ui_state_reports_without_refusing_in_key_map_mode(monkeypatch):
@@ -95,6 +136,7 @@ def test_get_ui_state_armed_tracks_null_when_the_socket_is_down(live):
     with patch.object(connection, "get_ableton_connection", side_effect=ConnectionError("no Live")):
         out = json.loads(tools.ui_state.get_ui_state(CTX))
     assert out["armed_tracks"] is None and "no Live" in out["armed_tracks_error"]
+    assert out["selected_track"] is None and "no Live" in out["selected_track_error"]
 
 
 def test_get_ui_state_driver_failure_is_a_json_error(monkeypatch):
