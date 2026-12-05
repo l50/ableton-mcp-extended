@@ -1,13 +1,14 @@
-"""Browser tools: browse Live's browser and load instruments, effects and plug-ins."""
+"""Browser tools: browse Live's browser, load items by URI or path, and import Set tracks."""
 
 import json
 from typing import Any
 
 from mcp.server.fastmcp import Context
 
-from MCP_Server import connection, plugin_discovery
-from MCP_Server.conversions import to_zero_based
+from MCP_Server import connection, live_set_tracks, plugin_discovery
+from MCP_Server.conversions import DEFAULT_TIME_SIGNATURE, to_zero_based
 from MCP_Server.tools.base import ErrorFormatter, ableton_tool
+from MCP_Server.tools.ui_state import armed_tracks_reader
 
 BROWSER_UNAVAILABLE_MESSAGE = (
     "Error: The Ableton browser is not available. "
@@ -61,6 +62,25 @@ def _load_item(ableton: connection.AbletonConnection, track_index: int, uri: str
     return ableton.send_command("load_browser_item", {"track_index": track_index, "item_uri": uri})
 
 
+def _format_created_item_reply(result: dict[str, Any], track_index: int, uri: str) -> str:
+    """Format a load reply naming the created clip or device, track, and 1-based position."""
+    item_name = result.get("item_name", uri)
+    track_name = result.get("track_name", "?")
+    if result.get("created") == "clip":
+        clip_name = result.get("clip_name", item_name)
+        slot_number = int(result.get("clip_slot", 0)) + 1
+        return (
+            f"Loaded '{item_name}' on track {track_index} ('{track_name}') "
+            f"as clip '{clip_name}' in slot {slot_number}."
+        )
+    device_name = result.get("device_name", "?")
+    device_number = int(result.get("device_index", 0)) + 1
+    return (
+        f"Loaded '{item_name}' on track {track_index} ('{track_name}') "
+        f"as device '{device_name}' (device {device_number})."
+    )
+
+
 @ableton_tool("getting browser tree", format_error=_browser_error("getting browser tree"))
 def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     """
@@ -70,17 +90,17 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     Current Project, Packs), and any folders added to Live's Places. Each
     added Places folder carries a "path" of "Places/<folder name>" to pass to
     get_browser_items_at_path; folders sharing a name get "Places/<name> (1)",
-    "Places/<name> (2)", ... in Places order. A device preset, rack or Max for
-    Live device (.adv, .adg, .amxd) found under Places loads with
-    load_device_from_path and a folder-name path (e.g. 'My Samples/My Rack.adg'),
-    not the "Places/<label>" form shown here. It checks User Library folders
-    first and uses the first Places folder with a given name, so it can't reach
-    a numbered ('<name> (k)') folder or a Places folder named like a top-level
-    User Library folder. load_instrument_or_effect finds a
-    uri only under the built-in categories (instruments, sounds, drums, audio
-    effects, MIDI effects, plugins), so it can't load a uri listed under Places,
-    User Library, Current Project or Packs; other Places items, such as audio
-    files, can't be loaded by these tools yet.
+    "Places/<name> (2)", ... in Places order.
+
+    Any loadable item (instrument, effect, preset, rack, plug-in or audio file)
+    listed under built-in categories, User Library, Current Project, Packs or
+    Places (including numbered "Places/<name> (k)" folders) loads onto a track
+    by its listed uri with load_browser_item or load_instrument_or_effect.
+    Tracks inside another Live Set (.als) are listed and imported with
+    list_set_tracks and load_set_track. load_device_from_path remains for
+    loading a .adv, .adg or .amxd file directly by folder-name path (checking
+    User Library first and the first matching Places folder) without looking up
+    a URI first, or when a browser item reports no uri.
 
     Parameters:
     - category_type: Type of categories to get ('all', 'instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects')
@@ -119,17 +139,15 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       When several Places folders share a name, use the numbered path the tree
       shows ('Places/Samples (2)'); the plain name returns an error listing them.
       Use get_browser_tree to discover available categories and Places folders.
-      A device preset, rack or Max for Live device (.adv, .adg, .amxd) found
-      under Places loads with load_device_from_path and a folder-name path
-      (e.g. 'My Samples/My Rack.adg'), not the 'Places/<label>' form. It checks
-      User Library folders first and uses the first Places folder with a given
-      name, so it can't reach a numbered ('<name> (k)') folder or a Places
-      folder named like a top-level User Library folder.
-      load_instrument_or_effect finds a uri only under the built-in categories
-      (instruments, sounds, drums, audio effects, MIDI effects, plugins), so it
-      can't load a uri listed under Places, User Library, Current Project or
-      Packs; other Places items, such as audio files, can't be loaded by these
-      tools yet.
+      Any loadable item returned here with a uri (instrument, effect, preset,
+      rack, plug-in or audio file such as .wav, .aif, .flac or .mp3) loads onto
+      a track via load_browser_item or load_instrument_or_effect, including
+      items under Places (and numbered 'Places/<name> (k)' folders), User
+      Library, Current Project and Packs. Tracks inside a .als Live Set have no
+      children in this listing; use list_set_tracks and load_set_track to list
+      and import them. Use load_device_from_path when loading a .adv, .adg or
+      .amxd file directly by folder-name path without browsing for a URI first,
+      or when an item reports no uri.
     """
     result = connection.get_ableton_connection().send_command(
         "get_browser_items_at_path", {"path": path}
@@ -145,16 +163,25 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
 @ableton_tool("loading instrument by URI")
 def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     """
-    Load an instrument or effect onto a track using its URI.
+    Load a browser item (instrument, effect, preset, rack, plug-in or audio file) onto a track by URI.
+
+    Searches built-in categories (instruments, sounds, drums, audio effects,
+    MIDI effects, plugins), Places roots (User Library, Current Project, Packs),
+    and user-added Places folders. Loading an audio file places a Session audio
+    clip on an audio track or a Simpler device on a MIDI track (and refuses on
+    tracks that cannot hold audio, such as group tracks), reporting what was
+    created, the track, and the 1-based slot or device position.
 
     Parameters:
     - track_index: Track number (1-based).
-    - uri: The URI of the instrument or effect to load (e.g., 'query:Synths#Instrument%20Rack:Bass:FileId_5116').
+    - uri: The URI returned by get_browser_items_at_path (e.g., 'query:Synths#Instrument%20Rack:Bass:FileId_5116' or 'userfolder:/...#riff.wav').
     """
     ableton = connection.get_ableton_connection()
     result = _load_item(ableton, to_zero_based(track_index, "track_index"), uri)
     if not result.get("loaded", False):
         return f"Failed to load instrument with URI '{uri}'"
+    if result.get("created") == "clip" or result.get("is_audio_file"):
+        return _format_created_item_reply(result, track_index, uri)
     new_devices = result.get("new_devices", [])
     if new_devices:
         return (
@@ -166,6 +193,43 @@ def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
         f"Loaded instrument with URI '{uri}' on track {track_index}. "
         f"Devices on track: {', '.join(devices)}"
     )
+
+
+@ableton_tool("loading browser item by URI")
+def load_browser_item(ctx: Context, track_index: int, uri: str) -> str:
+    """
+    Load any loadable browser item onto a track by the URI get_browser_items_at_path returned.
+
+    Finds URIs under built-in categories, User Library, Current Project, Packs,
+    and user-added Places folders (including numbered 'Places/<name> (k)'
+    folders). Supports instruments, effects, presets (.adv), racks (.adg), Max
+    for Live devices (.amxd), plug-ins, and audio files (.wav, .aif, .flac,
+    .mp3 and Live's other loadable audio formats). Audio files load onto an
+    audio track's next empty Session clip slot as a clip, or onto a MIDI track
+    as a Simpler device; tracks that cannot hold audio (such as group tracks,
+    or an audio track with no empty clip slots) are refused before anything is
+    changed. For tracks inside another .als Live Set, use list_set_tracks and
+    load_set_track instead.
+
+    Parameters:
+    - track_index: Track number (1-based).
+    - uri: Browser URI of the loadable item.
+    """
+    if not uri or not uri.strip():
+        return "Error: uri is required."
+    ableton = connection.get_ableton_connection()
+    result = _load_item(ableton, to_zero_based(track_index, "track_index"), uri)
+    if not result.get("loaded", False):
+        return f"Failed to load browser item with URI '{uri}'"
+    if result.get("created") in ("clip", "device"):
+        return _format_created_item_reply(result, track_index, uri)
+    new_devices = result.get("new_devices", [])
+    if new_devices:
+        return (
+            f"Loaded '{result.get('item_name', uri)}' on track {track_index} "
+            f"('{result.get('track_name', '?')}'). New devices: {', '.join(new_devices)}"
+        )
+    return f"Loaded '{result.get('item_name', uri)}' with URI '{uri}' on track {track_index}."
 
 
 @ableton_tool("loading drum kit")
@@ -312,3 +376,126 @@ def load_device_from_path(ctx: Context, track_index: int, path: str) -> str:
         f"Loaded '{result.get('item_name', path)}' onto track {track_index} as device "
         f"'{result.get('device_name', '?')}' (device {result.get('device_index', 0) + 1})."
     )
+
+
+@ableton_tool(
+    "listing tracks in Live Set",
+    format_error=_browser_error("listing tracks in Live Set", path_hints=True),
+)
+def list_set_tracks(ctx: Context, als_path: str) -> str:
+    """List the tracks inside another Ableton Live Set (.als), as Live's browser shows them.
+
+    Resolves *als_path* through the Remote Script (Places folders including
+    'Places/<name>' and numbered 'Places/<name> (k)', Current Project, User
+    Library, or Packs) and reads the Set's track children via Live's browser
+    API when exposed. When Live's Python API returns no children for .als
+    files (as on Live 12.4), falls back on macOS to expanding the Set in Live's
+    Browser UI via accessibility after the standard UI-safety check, then
+    collapses what it opened and restores focus.
+
+    Parameters:
+    - als_path: Browser path to the .als file (e.g. 'Places/My Project/Song.als'
+      or 'Current Project/Backup.als'). The .als extension may be omitted when
+      unambiguous.
+    """
+    if not als_path or not als_path.strip():
+        return "Error: als_path is required."
+    ableton = connection.get_ableton_connection()
+    result = ableton.send_command("get_set_tracks", {"als_path": als_path})
+    if result.get("needs_ui"):
+        ui_result = live_set_tracks.list_set_tracks_via_ui(result, armed_reader=armed_tracks_reader)
+        return json.dumps(ui_result, indent=2)
+    tracks = [
+        {
+            "index": int(item.get("index", idx)) + 1,
+            "name": item.get("name", "Unknown"),
+            **({"uri": item["uri"]} if item.get("uri") is not None else {}),
+        }
+        for idx, item in enumerate(result.get("tracks") or [])
+    ]
+    payload = {
+        "als_path": result.get("als_path", als_path),
+        "als_name": result.get("als_name"),
+        "als_uri": result.get("als_uri"),
+        "via": result.get("via", "api"),
+        "track_count": len(tracks),
+        "tracks": tracks,
+    }
+    return json.dumps(payload, indent=2)
+
+
+@ableton_tool(
+    "loading track from Live Set",
+    format_error=_browser_error("loading track from Live Set", path_hints=True),
+)
+def load_set_track(
+    ctx: Context,
+    als_path: str,
+    track_name: str,
+    position: int | None = None,
+) -> str:
+    """Import one track (with its devices and clips) from another Live Set (.als) into the open Set.
+
+    Tries Live's browser API first, and falls back on macOS to Live's Browser UI
+    (expanding the .als in the Browser, copying the track row, and pasting it
+    at the requested track position) when Live's Python API exposes no .als
+    children. Verifies and reports the imported track's 1-based index, devices,
+    and arrangement/session clips (including bar and beat positions).
+
+    Parameters:
+    - als_path: Browser path to the source .als file (e.g. 'Places/My Project/Song.als'
+      or 'Current Project/Other.als').
+    - track_name: Name of the track inside the source .als to import.
+    - position: Optional 1-based track number where the imported track should
+      be inserted (1 = first track; omit or None to append after the last track).
+    """
+    if not als_path or not als_path.strip():
+        return "Error: als_path is required."
+    if not track_name or not track_name.strip():
+        return "Error: track_name is required."
+    insert_index: int | None = None
+    if position is not None:
+        if isinstance(position, bool) or not isinstance(position, int):
+            raise ValueError(f"position must be a 1-based integer, got {position!r}")
+        insert_index = to_zero_based(position, "position")
+
+    ableton = connection.get_ableton_connection()
+    result = ableton.send_command(
+        "load_set_track",
+        {"als_path": als_path, "track_name": track_name, "insert_index": insert_index},
+    )
+    if result.get("needs_ui"):
+        ui_result = live_set_tracks.load_set_track_via_ui(
+            result,
+            track_name,
+            position=position,
+            live=ableton,
+            armed_reader=armed_tracks_reader,
+        )
+        return json.dumps(ui_result, indent=2)
+    if not result.get("loaded", False):
+        return f"Failed to load track '{track_name}' from '{als_path}'."
+
+    num = int(result.get("signature_numerator", DEFAULT_TIME_SIGNATURE[0]))
+    denom = int(result.get("signature_denominator", DEFAULT_TIME_SIGNATURE[1]))
+    session_clips = [
+        {"slot": int(sc.get("slot_index", 0)) + 1, "name": sc.get("name", "")}
+        for sc in result.get("session_clips") or []
+    ]
+    payload = {
+        "ok": True,
+        "loaded": True,
+        "via": result.get("via", "api"),
+        "als_path": result.get("als_path", als_path),
+        "als_name": result.get("als_name"),
+        "als_uri": result.get("als_uri"),
+        "track_index": int(result.get("track_index", 0)) + 1,
+        "track_name": result.get("track_name", track_name),
+        "tracks_imported": int(result.get("tracks_imported", 1)),
+        "devices": result.get("devices", []),
+        "arrangement_clips": live_set_tracks.format_clip_bars(
+            result.get("arrangement_clips") or [], num, denom
+        ),
+        "session_clips": session_clips,
+    }
+    return json.dumps(payload, indent=2)

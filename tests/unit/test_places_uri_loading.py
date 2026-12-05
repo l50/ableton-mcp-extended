@@ -1,0 +1,531 @@
+"""Unit tests for loading browser items by listed URI across Places, Places roots,
+and built-in categories, including audio files and device presets."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import types
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+if "MCP_Server.server" not in sys.modules:
+    _mock_fastmcp = MagicMock()
+    _mock_fastmcp.FastMCP.return_value.tool.return_value = lambda fn: fn
+    sys.modules["mcp"] = MagicMock()
+    sys.modules["mcp.server"] = MagicMock()
+    sys.modules["mcp.server.fastmcp"] = _mock_fastmcp
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+from MCP_Server import connection, server, tools  # noqa: E402,F401
+from tests.conftest import ScreenAccessBlocked  # noqa: E402
+from tests.unit.test_remote_script_device_handlers import (  # noqa: E402
+    Browser,
+    Device,
+    Item,
+    Track,
+    make_script,
+)
+
+CTX = MagicMock()
+
+
+class ClipStub:
+    def __init__(self, name: str, file_path: str | None = None, is_audio: bool = True):
+        self.name = name
+        self.file_path = file_path
+        self.is_audio_clip = is_audio
+        self.is_midi_clip = not is_audio
+
+
+class ClipSlotStub:
+    def __init__(self, clip: ClipStub | None = None):
+        self.clip = clip
+
+    @property
+    def has_clip(self) -> bool:
+        return self.clip is not None
+
+
+def make_audio_track(name: str = "Guitar", slots: int = 4, filled_slots: tuple[int, ...] = ()) -> Track:
+    track = Track(name)
+    track.has_midi_input = False
+    track.has_audio_input = True
+    track.clip_slots = [
+        ClipSlotStub(ClipStub(f"Existing {i}", f"/samples/existing_{i}.wav") if i in filled_slots else None)
+        for i in range(slots)
+    ]
+    return track
+
+
+def make_midi_track(name: str = "Synth", devices: tuple[Device, ...] = ()) -> Track:
+    track = Track(name, devices)
+    track.has_midi_input = True
+    track.has_audio_input = False
+    track.clip_slots = [ClipSlotStub() for _ in range(4)]
+    return track
+
+
+def make_group_track(name: str = "Guitars Group") -> Track:
+    track = Track(name)
+    track.is_foldable = True
+    track.has_midi_input = False
+    track.has_audio_input = False
+    return track
+
+
+def build_places_browser(song_view: Any = None, tracks: list[Track] | None = None) -> Browser:
+    """Construct a fake Live Browser with built-in categories, Places roots, and Places folders."""
+    operator = Item("Operator", uri="query:Synths#Operator", is_device=True, is_loadable=True)
+    chorus = Item("Chorus-Ensemble", uri="query:AudioFx#Chorus", is_device=True, is_loadable=True)
+    kit_909 = Item("909 Core Kit", uri="query:Drums#909", is_device=True, is_loadable=True)
+
+    places_preset = Item(
+        "Amber Lead.adv",
+        uri="userfolder:/music/Northwind%20Vault#Presets:Amber%20Lead.adv",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_wav = Item(
+        "Chill Riff.wav",
+        uri="userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_aif = Item(
+        "Warm Hook.aif",
+        uri="userfolder:/music/Northwind%20Vault#Riffs:Warm%20Hook.aif",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_flac = Item(
+        "Bass Take.flac",
+        uri="userfolder:/music/Northwind%20Vault#Riffs:Bass%20Take.flac",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_mp3 = Item(
+        "Voice Memo.mp3",
+        uri="userfolder:/music/Northwind%20Vault#Riffs:Voice%20Memo.mp3",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_als = Item(
+        "Sketchbook.als",
+        uri="userfolder:/music/Northwind%20Vault#Sketchbook.als",
+        is_device=False,
+        is_loadable=True,
+    )
+    places_txt = Item(
+        "Notes.txt",
+        uri="userfolder:/music/Northwind%20Vault#Notes.txt",
+        is_device=False,
+        is_loadable=False,
+    )
+    vault = Item(
+        "Northwind Vault",
+        [
+            Item("Presets", [places_preset], uri="userfolder:/music/Northwind%20Vault#Presets"),
+            Item(
+                "Riffs",
+                [places_wav, places_aif, places_flac, places_mp3],
+                uri="userfolder:/music/Northwind%20Vault#Riffs",
+            ),
+            places_als,
+            places_txt,
+        ],
+        uri="userfolder:/music/Northwind%20Vault",
+        is_folder=True,
+    )
+    dup_one = Item(
+        "Sketches",
+        [Item("Idea One.wav", uri="userfolder:/a/Sketches#Idea%20One.wav", is_loadable=True)],
+        uri="userfolder:/a/Sketches",
+        is_folder=True,
+    )
+    dup_two = Item(
+        "Sketches",
+        [Item("Idea Two.adv", uri="userfolder:/b/Sketches#Idea%20Two.adv", is_loadable=True)],
+        uri="userfolder:/b/Sketches",
+        is_folder=True,
+    )
+
+    user_library = Item(
+        "User Library",
+        [
+            Item(
+                "Presets",
+                [Item("Velvet Pad.adv", uri="query:UserLibrary#Presets:Velvet%20Pad.adv", is_loadable=True)],
+                uri="query:UserLibrary#Presets",
+            ),
+            Item(
+                "Samples",
+                [Item("Room Clap.wav", uri="query:UserLibrary#Samples:Room%20Clap.wav", is_loadable=True)],
+                uri="query:UserLibrary#Samples",
+            ),
+        ],
+        uri="query:UserLibrary",
+    )
+    current_project = Item(
+        "Current Project",
+        [
+            Item(
+                "Samples",
+                [Item("Recorded Take.wav", uri="query:CurrentProject#Samples:Recorded%20Take.wav", is_loadable=True)],
+                uri="query:CurrentProject#Samples",
+            ),
+        ],
+        uri="query:CurrentProject",
+    )
+    packs = Item(
+        "Packs",
+        [
+            Item(
+                "Core Library",
+                [Item("Studio Rack.adg", uri="query:LivePacks#Core:Studio%20Rack.adg", is_loadable=True)],
+                uri="query:LivePacks#Core",
+            ),
+        ],
+        uri="query:LivePacks",
+    )
+
+    browser = Browser(
+        instruments=Item("Instruments", [Item("Synths", [operator])], uri="root:inst"),
+        audio_effects=Item("Audio Effects", [chorus], uri="root:afx"),
+        drums=Item("Drums", [kit_909], uri="root:drums"),
+    )
+    browser.user_library = user_library
+    browser.current_project = current_project
+    browser.packs = packs
+    browser.samples = Item(
+        "Samples",
+        [Item("Library Snare.wav", uri="query:Samples#Library%20Snare.wav", is_loadable=True)],
+        uri="root:samples",
+    )
+    browser.user_folders = [vault, dup_one, dup_two]
+
+    def simulate_live_load(item: Item) -> None:
+        if song_view is None or song_view.selected_track is None:
+            return
+        target = song_view.selected_track
+        stem = item.name.rsplit(".", 1)[0] if "." in item.name else item.name
+        lower = item.name.lower()
+        is_audio = lower.endswith((".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg"))
+        if is_audio:
+            if target.has_audio_input and not target.is_foldable:
+                slot = getattr(song_view, "highlighted_clip_slot", None)
+                if slot is not None and slot in target.clip_slots:
+                    slot.clip = ClipStub(stem, f"/synthetic/{item.name}")
+            elif target.has_midi_input and not target.is_foldable:
+                simpler = Device(stem, "OriginalSimpler", "Simpler", device_type=1)
+                if target.devices and target.devices[0].type == 1:
+                    target.devices[0] = simpler
+                else:
+                    target.devices.insert(0, simpler)
+        else:
+            dev = Device(stem, "InstrumentGroupDevice", stem, device_type=1)
+            target.devices.append(dev)
+
+    browser.load_item = MagicMock(side_effect=simulate_live_load)
+    return browser
+
+
+def make_wired_script(tracks: list[Track], arranger_visible: bool = False):
+    script = make_script(tracks)
+    script._song.view.highlighted_clip_slot = None
+    view_state = {"arranger": arranger_visible}
+
+    app_view = types.SimpleNamespace(
+        is_view_visible=MagicMock(side_effect=lambda name: view_state["arranger"] if name == "Arranger" else not view_state["arranger"]),
+        show_view=MagicMock(side_effect=lambda name: view_state.__setitem__("arranger", name == "Arranger")),
+    )
+    browser = build_places_browser(script._song.view, tracks)
+    script.application.return_value = types.SimpleNamespace(browser=browser, view=app_view)
+    script.schedule_message = MagicMock(side_effect=lambda _delay, fn: fn())
+    return script, browser, app_view
+
+
+def wire_mcp_to_script(script):
+    """Route connection.get_ableton_connection() directly into the stubbed Remote Script."""
+
+    class DirectConnection:
+        def send_command(self, command_type, params=None):
+            resp = script._process_command({"type": command_type, "params": params or {}})
+            if resp["status"] == "error":
+                raise connection.AbletonError(resp["message"])
+            return resp["result"]
+
+    return DirectConnection()
+
+
+class TestPlacesAndRootsUriLoading:
+    def test_lists_and_loads_places_preset_and_audio_file_by_listed_uri(self):
+        midi_track = make_midi_track("Lead Track")
+        audio_track = make_audio_track("Riff Track")
+        script, browser, _ = make_wired_script([midi_track, audio_track])
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            presets_listing = json.loads(
+                tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Presets")
+            )
+            preset_uri = presets_listing["items"][0]["uri"]
+            preset_reply = tools.browser.load_browser_item(CTX, 1, preset_uri)
+
+            riffs_listing = json.loads(
+                tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Riffs")
+            )
+            wav_uri = next(i["uri"] for i in riffs_listing["items"] if i["name"] == "Chill Riff.wav")
+            wav_reply = tools.browser.load_browser_item(CTX, 2, wav_uri)
+
+        assert preset_reply == (
+            "Loaded 'Amber Lead.adv' on track 1 ('Lead Track') as device 'Amber Lead' (device 1)."
+        )
+        assert [d.name for d in midi_track.devices] == ["Amber Lead"]
+
+        assert wav_reply == (
+            "Loaded 'Chill Riff.wav' on track 2 ('Riff Track') as clip 'Chill Riff' in slot 1."
+        )
+        assert audio_track.clip_slots[0].has_clip is True
+        assert audio_track.clip_slots[0].clip.name == "Chill Riff"
+
+    @pytest.mark.parametrize(
+        "file_name,expected_clip",
+        [
+            ("Warm Hook.aif", "Warm Hook"),
+            ("Bass Take.flac", "Bass Take"),
+            ("Voice Memo.mp3", "Voice Memo"),
+        ],
+    )
+    def test_loads_other_audio_formats_under_places_onto_audio_track(
+        self, file_name: str, expected_clip: str
+    ):
+        audio_track = make_audio_track("Audio Stem", filled_slots=(0,))
+        script, _, app_view = make_wired_script([audio_track], arranger_visible=True)
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            riffs = json.loads(
+                tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Riffs")
+            )
+            uri = next(i["uri"] for i in riffs["items"] if i["name"] == file_name)
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, uri)
+
+        # Slot 1 was already filled, so Live placed the new clip into slot 2 and restored Arranger.
+        assert reply == (
+            f"Loaded '{file_name}' on track 1 ('Audio Stem') as clip '{expected_clip}' in slot 2."
+        )
+        assert audio_track.clip_slots[1].clip.name == expected_clip
+        assert [c.args[0] for c in app_view.show_view.call_args_list] == ["Session", "Arranger"]
+
+    def test_uses_already_highlighted_empty_slot_on_target_audio_track(self):
+        audio_track = make_audio_track("Guitar")
+        script, _, _ = make_wired_script([audio_track])
+        script._song.view.highlighted_clip_slot = audio_track.clip_slots[2]
+        result = script._load_browser_item(
+            0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+        )
+        assert result["clip_slot"] == 2
+        assert audio_track.clip_slots[2].clip.name == "Chill Riff"
+
+    def test_audio_file_on_midi_track_loads_simpler_and_reports_device(self):
+        midi_track = make_midi_track("Sampler Keys")
+        script, _, _ = make_wired_script([midi_track])
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(
+                CTX, 1, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+            )
+
+        assert reply == (
+            "Loaded 'Chill Riff.wav' on track 1 ('Sampler Keys') as device 'Chill Riff' (device 1)."
+        )
+        assert midi_track.devices[0].class_name == "OriginalSimpler"
+
+    def test_audio_file_refuses_incompatible_tracks_before_changing_anything(self):
+        group_track = make_group_track("Drums Bus")
+        full_audio = make_audio_track("Full Audio", slots=2, filled_slots=(0, 1))
+        dead_midi = make_midi_track("Silent MIDI")
+        script, browser, _ = make_wired_script([group_track, full_audio, dead_midi])
+        wav_uri = "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+
+        # 1. Group track is refused before load_item is called.
+        with pytest.raises(ValueError, match="Cannot load audio file 'Chill Riff.wav' onto group track"):
+            script._load_browser_item(0, wav_uri)
+        browser.load_item.assert_not_called()
+        assert script._song.view.selected_track is None
+
+        # 2. Audio track with no empty clip slots is refused before load_item is called.
+        with pytest.raises(ValueError, match="no empty session clip slot is available"):
+            script._load_browser_item(1, wav_uri)
+        browser.load_item.assert_not_called()
+
+        # 3. MIDI track where Live's API adds nothing raises a clear error.
+        browser.load_item.side_effect = lambda _item: None
+        with pytest.raises(ValueError, match="Cannot load audio file 'Chill Riff.wav' onto MIDI track"):
+            script._load_browser_item(2, wav_uri)
+
+    @pytest.mark.parametrize(
+        "browse_path,track_idx,expected_substring",
+        [
+            ("User Library/Presets", 1, "New devices: Velvet Pad"),
+            ("User Library/Samples", 2, "as clip 'Room Clap' in slot 1"),
+            ("Current Project/Samples", 2, "as clip 'Recorded Take' in slot 2"),
+            ("Packs/Core Library", 1, "New devices: Studio Rack"),
+            ("Places/Sketches (2)", 1, "New devices: Idea Two"),
+            ("samples", 2, "as clip 'Library Snare' in slot 3"),
+        ],
+    )
+    def test_loads_items_under_user_library_current_project_packs_and_numbered_places(
+        self, browse_path: str, track_idx: int, expected_substring: str
+    ):
+        midi_track = make_midi_track("Keys")
+        audio_track = make_audio_track("Audio")
+        script, _, _ = make_wired_script([midi_track, audio_track])
+        conn = wire_mcp_to_script(script)
+
+        # Run sequentially on shared tracks only per parametrize invocation: pre-fill slots for 2/3.
+        if "slot 2" in expected_substring:
+            audio_track.clip_slots[0].clip = ClipStub("First")
+        elif "slot 3" in expected_substring:
+            audio_track.clip_slots[0].clip = ClipStub("First")
+            audio_track.clip_slots[1].clip = ClipStub("Second")
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            listing = json.loads(tools.browser.get_browser_items_at_path(CTX, browse_path))
+            uri = listing["items"][0]["uri"]
+            out = tools.browser.load_instrument_or_effect(CTX, track_idx, uri)
+
+        assert expected_substring in out
+
+    def test_unknown_and_empty_uris_error_cleanly(self):
+        midi_track = make_midi_track("Keys")
+        script, browser, _ = make_wired_script([midi_track])
+        conn = wire_mcp_to_script(script)
+
+        assert script._find_browser_item_by_uri(browser, "") is None
+        assert script._find_browser_item_by_uri(browser, None) is None
+
+        with pytest.raises(ValueError, match="Browser item with URI 'places:missing' not found"):
+            script._load_browser_item(0, "places:missing")
+        browser.load_item.assert_not_called()
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            assert tools.browser.load_browser_item(CTX, 1, "   ") == "Error: uri is required."
+            err = tools.browser.load_browser_item(CTX, 1, "places:missing")
+            assert "Browser item with URI 'places:missing' not found" in err
+
+    def test_refuses_als_folder_and_unloadable_items_before_load_item(self):
+        midi_track = make_midi_track("Keys")
+        script, browser, _ = make_wired_script([midi_track])
+
+        with pytest.raises(ValueError, match="is a Live Set .* list_set_tracks and load_set_track"):
+            script._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Sketchbook.als")
+        with pytest.raises(ValueError, match="is a folder and cannot be loaded"):
+            script._load_browser_item(0, "userfolder:/music/Northwind%20Vault")
+        with pytest.raises(ValueError, match="is not loadable and cannot be loaded"):
+            script._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Notes.txt")
+        browser.load_item.assert_not_called()
+
+    def test_builtin_category_loading_behaves_exactly_as_before(self):
+        midi_track = make_midi_track("Synth")
+        script, _, _ = make_wired_script([midi_track])
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            out = tools.browser.load_instrument_or_effect(CTX, 1, "query:Synths#Operator")
+
+        assert out == "Loaded instrument with URI 'query:Synths#Operator' on track 1. New devices: Operator"
+        assert [d.name for d in midi_track.devices] == ["Operator"]
+
+    def test_missing_app_browser_and_flaky_attributes_are_handled(self):
+        track = make_midi_track("Keys")
+        script = make_script([track])
+        script.application.return_value = None
+        with pytest.raises(RuntimeError, match="Could not access Live application"):
+            script._load_browser_item(0, "query:Synths#Operator")
+
+        script.application.return_value = types.SimpleNamespace(browser=None)
+        with pytest.raises(RuntimeError, match="Browser is not available"):
+            script._load_browser_item(0, "query:Synths#Operator")
+
+        class FlakyBrowser:
+            user_library = Item("User Library", [Item("Preset.adv", uri="ul:preset", is_loadable=True)])
+
+            @property
+            def instruments(self):
+                raise RuntimeError("instruments unavailable")
+
+            @property
+            def broken_extra(self):
+                raise RuntimeError("extra unavailable")
+
+        script2 = make_script([track])
+        found = script2._find_browser_item_by_uri(FlakyBrowser(), "ul:preset")
+        assert found is not None and found.name == "Preset.adv"
+        script2.log_message.assert_called()
+
+    def test_audio_track_without_clip_slots_and_failed_slot_placement_edges(self):
+        bare_audio = Track("Bare Audio")
+        bare_audio.has_midi_input = False
+        bare_audio.has_audio_input = True
+        script, browser, app_view = make_wired_script([bare_audio], arranger_visible=True)
+        app_view.show_view.side_effect = [RuntimeError("view err"), RuntimeError("restore err")]
+        browser.load_item.side_effect = lambda _item: None
+
+        res = script._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
+        assert res["created"] == "clip" and res["clip_slot"] == 0
+
+        audio_with_slots = make_audio_track("Silent Audio")
+        script2, browser2, _ = make_wired_script([audio_with_slots])
+        browser2.load_item.side_effect = lambda _item: None
+        with pytest.raises(RuntimeError, match="Live could not place audio file"):
+            script2._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
+
+    def test_load_browser_item_tool_formatting_variants(self):
+        with patch.object(
+            connection,
+            "get_ableton_connection",
+            return_value=MagicMock(send_command=MagicMock(return_value={"loaded": False})),
+        ):
+            assert (
+                tools.browser.load_browser_item(CTX, 1, "u:1")
+                == "Failed to load browser item with URI 'u:1'"
+            )
+
+        with patch.object(
+            connection,
+            "get_ableton_connection",
+            return_value=MagicMock(
+                send_command=MagicMock(
+                    return_value={"loaded": True, "item_name": "Rack.adg", "track_name": "Keys", "new_devices": ["A", "B"]}
+                )
+            ),
+        ):
+            assert (
+                tools.browser.load_browser_item(CTX, 1, "u:2")
+                == "Loaded 'Rack.adg' on track 1 ('Keys'). New devices: A, B"
+            )
+
+        with patch.object(
+            connection,
+            "get_ableton_connection",
+            return_value=MagicMock(
+                send_command=MagicMock(return_value={"loaded": True, "item_name": "Bare"})
+            ),
+        ):
+            assert (
+                tools.browser.load_browser_item(CTX, 1, "u:3")
+                == "Loaded 'Bare' with URI 'u:3' on track 1."
+            )
+
+    def test_screen_access_guard_stays_active_in_unit_tests(self):
+        with pytest.raises(ScreenAccessBlocked):
+            subprocess.Popen(["osascript", "-e", "1"])
+        with pytest.raises(ScreenAccessBlocked):
+            subprocess.Popen(["screencapture", "-x", "/tmp/nope.png"])
