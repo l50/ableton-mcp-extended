@@ -1940,14 +1940,9 @@ class AbletonMCP(ControlSurface):
         if attr_name and hasattr(browser, attr_name):
             return getattr(browser, attr_name), attr_name
 
-        places_item, places_attr = self._resolve_places_root_attr(browser, root_category)
-        if places_item is not None:
-            return places_item, places_attr
-
         attrs = browser_attrs if browser_attrs is not None else [a for a in dir(browser) if not a.startswith('_')]
-        places_attrs = set(self._BROWSER_ROOT_NAMES.values())
         for attr in attrs:
-            if attr == "user_folders" or attr in places_attrs:
+            if attr == "user_folders":
                 continue
             if self._normalize_browser_category_name(attr) == normalized_root:
                 try:
@@ -1955,9 +1950,9 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
 
-        folder = self._resolve_places_user_folder(browser, root_category)
+        folder, label = self._resolve_places_listing_folder(browser, root_category)
         if folder is not None:
-            return folder, folder.name
+            return folder, label
 
         return None, normalized_root
 
@@ -1968,8 +1963,8 @@ class AbletonMCP(ControlSurface):
         other first part goes through _resolve_browser_root_category.
         """
         if len(path_parts) > 1 and path_parts[0].lower() == "places":
-            folder = self._resolve_places_user_folder(browser, path_parts[1])
-            return folder, "Places/" + path_parts[1], path_parts[2:]
+            folder, label = self._resolve_places_listing_folder(browser, path_parts[1])
+            return folder, "Places/" + (label or path_parts[1]), path_parts[2:]
         item, root = self._resolve_browser_root_category(browser, path_parts[0], browser_attrs)
         return item, root, path_parts[1:]
     
@@ -2174,13 +2169,53 @@ class AbletonMCP(ControlSurface):
                 return folder
         return None
 
+    def _places_folder_labels(self, browser):
+        """Return (folder, label) pairs giving each user-added Places folder a unique label.
+
+        A unique name is its own label. Folders sharing a name are labeled
+        "<name> (k)", k = 1, 2, ... in Places order, skipping any label that
+        equals another folder's literal name.
+        """
+        folders = self._browser_user_folders(browser)
+        literal = [name.strip().lower() for _, name in folders]
+        counts = {}
+        for key in literal:
+            counts[key] = counts.get(key, 0) + 1
+        next_k = {}
+        labeled = []
+        for (folder, name), key in zip(folders, literal):
+            if counts[key] == 1:
+                labeled.append((folder, name))
+                continue
+            k = next_k.get(key, 1)
+            while "{0} ({1})".format(key, k) in counts:
+                k += 1
+            next_k[key] = k + 1
+            labeled.append((folder, "{0} ({1})".format(name, k)))
+        return labeled
+
+    def _resolve_places_listing_folder(self, browser, name):
+        """Resolve a Places folder label for the listing tools; return (folder, label).
+
+        Raises ValueError when the name is shared by several folders.
+        """
+        wanted = (name or "").strip().lower()
+        labeled = self._places_folder_labels(browser)
+        for folder, label in labeled:
+            if label.strip().lower() == wanted:
+                return folder, label
+        shared = ["Places/" + label for folder, label in labeled
+                  if folder.name.strip().lower() == wanted]
+        if shared:
+            raise ValueError("Several Places folders are named '{0}'; use one of: {1}".format(
+                name, ", ".join(shared)))
+        return None, None
+
     def _available_browser_roots(self, browser, browser_attrs):
-        """List available browser category attributes and "Places/<name>" folder paths."""
+        """List available browser category attributes and "Places/<label>" folder paths."""
         available = [attr for attr in browser_attrs if attr != "user_folders"]
-        for _, name in self._browser_user_folders(browser):
-            places_path = "Places/" + name
-            if places_path not in available:
-                available.append(places_path)
+        for _, label in self._places_folder_labels(browser):
+            available.append("Places/" + label)
         return available
 
     def _browser_file_root(self, browser, parts):
@@ -4185,7 +4220,8 @@ class AbletonMCP(ControlSurface):
         
         Args:
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
-                'all' also lists each user-added Places folder with path "Places/<name>".
+                'all' also lists each user-added Places folder with path "Places/<name>",
+                or "Places/<name> (k)" when several folders share a name.
             
         Returns:
             Dictionary with the browser tree structure
@@ -4228,11 +4264,9 @@ class AbletonMCP(ControlSurface):
                     "children": []
                 }
 
-            normalized_type = self._normalize_browser_category_name(category_type)
-            is_all = normalized_type == "all"
             
             # Process based on category type and available attributes
-            if (is_all or normalized_type == "instruments") and hasattr(app.browser, 'instruments'):
+            if (category_type == "all" or category_type == "instruments") and hasattr(app.browser, 'instruments'):
                 try:
                     instruments = process_item(app.browser.instruments)
                     if instruments:
@@ -4241,7 +4275,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing instruments: {0}".format(str(e)))
             
-            if (is_all or normalized_type == "sounds") and hasattr(app.browser, 'sounds'):
+            if (category_type == "all" or category_type == "sounds") and hasattr(app.browser, 'sounds'):
                 try:
                     sounds = process_item(app.browser.sounds)
                     if sounds:
@@ -4250,7 +4284,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing sounds: {0}".format(str(e)))
             
-            if (is_all or normalized_type == "drums") and hasattr(app.browser, 'drums'):
+            if (category_type == "all" or category_type == "drums") and hasattr(app.browser, 'drums'):
                 try:
                     drums = process_item(app.browser.drums)
                     if drums:
@@ -4259,7 +4293,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing drums: {0}".format(str(e)))
             
-            if (is_all or normalized_type == "audio_effects") and hasattr(app.browser, 'audio_effects'):
+            if (category_type == "all" or category_type == "audio_effects") and hasattr(app.browser, 'audio_effects'):
                 try:
                     audio_effects = process_item(app.browser.audio_effects)
                     if audio_effects:
@@ -4268,7 +4302,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing audio_effects: {0}".format(str(e)))
             
-            if (is_all or normalized_type == "midi_effects") and hasattr(app.browser, 'midi_effects'):
+            if (category_type == "all" or category_type == "midi_effects") and hasattr(app.browser, 'midi_effects'):
                 try:
                     midi_effects = process_item(app.browser.midi_effects)
                     if midi_effects:
@@ -4279,9 +4313,8 @@ class AbletonMCP(ControlSurface):
             
             # Try to process other potentially available categories
             for attr in browser_attrs:
-                if attr in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects', 'user_folders']:
-                    continue
-                if is_all or normalized_type == self._normalize_browser_category_name(attr):
+                if attr not in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects', 'user_folders'] and \
+                   (category_type == "all" or category_type == attr):
                     try:
                         item = getattr(app.browser, attr)
                         if hasattr(item, 'children') or hasattr(item, 'name'):
@@ -4293,15 +4326,15 @@ class AbletonMCP(ControlSurface):
                         self.log_message("Error processing {0}: {1}".format(attr, str(e)))
 
             # Include folders added to Live's Places (browser.user_folders)
-            for folder, folder_name in self._browser_user_folders(app.browser):
-                if is_all:
+            if category_type == "all":
+                for folder, label in self._places_folder_labels(app.browser):
                     try:
                         category = process_item(folder)
                         if category:
-                            category["path"] = "Places/" + folder_name
+                            category["path"] = "Places/" + label
                             result["categories"].append(category)
                     except Exception as e:
-                        self.log_message("Error processing Places folder {0}: {1}".format(folder_name, str(e)))
+                        self.log_message("Error processing Places folder {0}: {1}".format(label, str(e)))
 
             result["total_folders"] = len(result["categories"])
             
@@ -4323,8 +4356,9 @@ class AbletonMCP(ControlSurface):
                  where root is a browser category (instruments, sounds, drums,
                  audio_effects, midi_effects, plugins, etc.), a Places root
                  (User Library, Current Project, Packs), or "Places/<folder name>"
-                 for a folder added to Live's Places. A bare Places folder name
-                 also works when it doesn't clash with a browser category.
+                 for a folder added to Live's Places ("Places/<name> (k)" when
+                 several folders share a name). A bare Places folder name also
+                 works when it doesn't clash with a browser category.
                  
         Returns:
             Dictionary with items at the specified path

@@ -880,6 +880,55 @@ class TestPlacesBrowserListing:
         missing = script.get_browser_items_at_path("Places/Samples/Nope")
         assert missing["error"] == "Path part 'Nope' not found"
 
+    def _duplicate_places_browser(self):
+        browser = self._places_browser()
+        browser.samples = Item("Samples", [Item("Live Kick.wav", uri="live:kick")], uri="root:samples")
+        first = Item("Shared", [Item("One.wav", uri="a:one")], uri="a:root", is_folder=True)
+        literal = Item("Shared (1)", [Item("Literal.wav", uri="lit:one")], uri="lit:root", is_folder=True)
+        second = Item("shared", [Item("Two", [Item("Deep.wav", uri="b:deep")])], uri="b:root",
+                      is_folder=True)
+        browser.user_folders = [first, literal, second]
+        return browser
+
+    def test_same_named_places_folders_get_unique_listable_paths(self):
+        script = _script_with_browser(self._duplicate_places_browser())
+
+        tree = script.get_browser_tree("all")
+        paths = {c["path"]: c["uri"] for c in tree["categories"] if "path" in c}
+        assert paths == {
+            "Places/Shared (2)": "a:root",
+            "Places/Shared (1)": "lit:root",
+            "Places/shared (3)": "b:root",
+        }
+        for path, uri in paths.items():
+            assert script.get_browser_items_at_path(path)["uri"] == uri
+        for path in paths:
+            assert path in tree["available_categories"]
+
+        nested = script.get_browser_items_at_path("Places/shared (3)/Two")
+        assert [i["uri"] for i in nested["items"]] == ["b:deep"]
+        assert script.get_browser_items_at_path("Shared (2)")["uri"] == "a:root"
+        found = script._get_browser_item(None, "Places/Shared (3)/Two/Deep.wav")
+        assert found["item"]["uri"] == "b:deep"
+
+    @pytest.mark.parametrize("path", ["Places/Shared", "shared", "Places/SHARED/Two"])
+    def test_ambiguous_places_folder_name_errors(self, path):
+        script = _script_with_browser(self._duplicate_places_browser())
+        with pytest.raises(ValueError) as excinfo:
+            script.get_browser_items_at_path(path)
+        assert "Places/Shared (2)" in str(excinfo.value)
+        assert "Places/shared (3)" in str(excinfo.value)
+        assert "Places/Shared (1)" not in str(excinfo.value)
+        with pytest.raises(ValueError):
+            script._get_browser_item(None, path)
+
+    def test_browser_tree_category_type_matches_exactly(self):
+        script = _script_with_browser(self._places_browser())
+        assert script.get_browser_tree("Instruments")["categories"] == []
+        assert script.get_browser_tree("User Library")["categories"] == []
+        names = [c["name"] for c in script.get_browser_tree("user_library")["categories"]]
+        assert names == ["User_library"]
+
     def test_get_browser_item_resolves_places_prefix(self):
         browser = self._places_browser()
         browser.samples = Item("Samples", [Item("Live Kick.wav", uri="live:kick")], uri="root:samples")

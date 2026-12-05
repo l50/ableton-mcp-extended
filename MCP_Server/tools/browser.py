@@ -69,7 +69,8 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     With 'all', includes built-in categories, Places roots (User Library,
     Current Project, Packs), and any folders added to Live's Places. Each
     added Places folder carries a "path" of "Places/<folder name>" to pass to
-    get_browser_items_at_path.
+    get_browser_items_at_path; folders sharing a name get "Places/<name> (1)",
+    "Places/<name> (2)", ... in Places order.
 
     Parameters:
     - category_type: Type of categories to get ('all', 'instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects')
@@ -105,6 +106,8 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       for a folder added to Live's Places (e.g. 'Places/My Samples' or
       'Places/My Samples/Drums'). A bare Places folder name also works when it
       doesn't clash with a browser category; a category of the same name wins.
+      When several Places folders share a name, use the numbered path the tree
+      shows ('Places/Samples (2)'); the plain name returns an error listing them.
       Use get_browser_tree to discover available categories and Places folders.
     """
     result = connection.get_ableton_connection().send_command(
