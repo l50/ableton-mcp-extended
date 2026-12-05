@@ -893,6 +893,10 @@ class AbletonMCP(ControlSurface):
             if selected != target:
                 actual = (self._track_ref(selected)
                           if selected is not None else None)
+                if actual is not None and "index" in actual:
+                    # Report the actual track in the same 1-based numbering
+                    # as the requested track_index.
+                    actual["index"] += 1
                 raise RuntimeError(
                     "Live did not select track '{0}' (track_index {1}); "
                     "selected track is {2}".format(

@@ -224,7 +224,18 @@ class TestRemoteSelectTrack:
 
         assert response["status"] == "error"
         assert "Live did not select track 'Bass' (track_index 2)" in response["message"]
-        assert "Drums" in response["message"]
+        assert "selected track is {'index': 1, 'name': 'Drums'}" in response["message"]
+
+    def test_readback_mismatch_reports_actual_track_one_based(self):
+        tracks = [_FakeTrack(n) for n in ("Drums", "Bass", "Guitar L", "Guitar R")]
+        song = _FakeSong(tracks, selected=tracks[2], reject_selection=True)
+        script = _make_script(song)
+
+        response = script._process_command({"type": "select_track", "params": {"track_index": 3}})
+
+        assert response["status"] == "error"
+        assert "Live did not select track 'Guitar R' (track_index 4)" in response["message"]
+        assert "selected track is {'index': 3, 'name': 'Guitar L'}" in response["message"]
 
     def test_fails_cleanly_when_readback_is_none(self):
         drums = _FakeTrack("Drums")
