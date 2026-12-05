@@ -71,14 +71,6 @@ def make_midi_track(name: str = "Synth", devices: tuple[Device, ...] = ()) -> Tr
     return track
 
 
-def make_midi_track_with_slots(count: int = 2, filled: tuple[int, ...] = ()) -> Track:
-    track = make_midi_track("Keys")
-    track.clip_slots = [
-        ClipSlotStub(ClipStub(f"Existing {i}", is_audio=False) if i in filled else None) for i in range(count)
-    ]
-    return track
-
-
 def make_group_track(name: str = "Guitars Group") -> Track:
     track = Track(name)
     track.is_foldable = True
@@ -87,11 +79,10 @@ def make_group_track(name: str = "Guitars Group") -> Track:
     return track
 
 
-AUDIO_LIVE_CLIPS = {"strum.alc"}
 CLIPS_URI = "userfolder:/music/Northwind%20Vault#Clips:"
 
 
-def build_places_browser(song_view: Any = None, tracks: list[Track] | None = None) -> Browser:
+def build_places_browser(song: Any = None, clip_file_drop: str = "selected_slot") -> Browser:
     """Construct a fake Live Browser with built-in categories, Places roots, and Places folders."""
     operator = Item("Operator", uri="query:Synths#Operator", is_device=True, is_loadable=True)
     chorus = Item("Chorus-Ensemble", uri="query:AudioFx#Chorus", is_device=True, is_loadable=True)
@@ -232,20 +223,30 @@ def build_places_browser(song_view: Any = None, tracks: list[Track] | None = Non
     browser.user_folders = [vault, dup_one, dup_two]
 
     def simulate_live_load(item: Item) -> None:
+        song_view = song.view if song is not None else None
         if song_view is None or song_view.selected_track is None:
             return
         target = song_view.selected_track
         stem = item.name.rsplit(".", 1)[0] if "." in item.name else item.name
         lower = item.name.lower()
         is_audio = lower.endswith((".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg"))
-        clip_is_audio = {".mid": False, ".midi": False, ".alc": lower in AUDIO_LIVE_CLIPS}
-        extension = "." + lower.rsplit(".", 1)[-1]
-        if extension in clip_is_audio:
-            slot = getattr(song_view, "highlighted_clip_slot", None)
-            audio_clip = clip_is_audio[extension]
-            fits = target.has_audio_input if audio_clip else (target.has_midi_input and not target.has_audio_input)
-            if fits and not target.is_foldable and slot is not None and slot in target.clip_slots:
-                slot.clip = ClipStub(stem, f"/synthetic/{stem}.wav" if audio_clip else None, is_audio=audio_clip)
+        if lower.endswith((".mid", ".midi", ".alc")):
+            # clip_file_drop picks where this simulated Live puts a MIDI file or Live Clip:
+            # the selected track's highlighted slot (over whatever is there) or Arrangement,
+            # or a new track after the selected one.
+            clip = ClipStub(stem, is_audio=False)
+            clip.start_time = getattr(song, "current_song_time", 0.0)
+            if clip_file_drop == "selected_slot":
+                song_view.highlighted_clip_slot.clip = clip
+            elif clip_file_drop == "selected_arrangement":
+                target.arrangement_clips.append(clip)
+            else:
+                new_track = make_midi_track(stem)
+                if clip_file_drop == "new_track_arrangement":
+                    new_track.arrangement_clips = [clip]
+                else:
+                    new_track.clip_slots[0].clip = clip
+                song.tracks.insert(song.tracks.index(target) + 1, new_track)
         elif is_audio:
             if target.has_audio_input and not target.is_foldable:
                 slot = getattr(song_view, "highlighted_clip_slot", None)
@@ -265,7 +266,9 @@ def build_places_browser(song_view: Any = None, tracks: list[Track] | None = Non
     return browser
 
 
-def make_wired_script(tracks: list[Track], arranger_visible: bool = False):
+def make_wired_script(
+    tracks: list[Track], arranger_visible: bool = False, clip_file_drop: str = "selected_slot"
+):
     script = make_script(tracks)
     script._song.view.highlighted_clip_slot = None
     view_state = {"arranger": arranger_visible}
@@ -274,7 +277,7 @@ def make_wired_script(tracks: list[Track], arranger_visible: bool = False):
         is_view_visible=MagicMock(side_effect=lambda name: view_state["arranger"] if name == "Arranger" else not view_state["arranger"]),
         show_view=MagicMock(side_effect=lambda name: view_state.__setitem__("arranger", name == "Arranger")),
     )
-    browser = build_places_browser(script._song.view, tracks)
+    browser = build_places_browser(script._song, clip_file_drop)
     script.application.return_value = types.SimpleNamespace(browser=browser, view=app_view)
     script.schedule_message = MagicMock(side_effect=lambda _delay, fn: fn())
     return script, browser, app_view
@@ -583,21 +586,151 @@ class TestPlacesAndRootsUriLoading:
         audio_with_slots = make_audio_track("Silent Audio")
         script2, browser2, _ = make_wired_script([audio_with_slots])
         browser2.load_item.side_effect = lambda _item: None
-        with pytest.raises(RuntimeError, match="Live could not place audio file"):
+        with pytest.raises(
+            RuntimeError,
+            match="Nothing was loaded: Live did not place audio file 'Chill Riff.wav' into clip slot 1",
+        ):
             script2._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
 
-    @pytest.mark.parametrize("file_name", ["Riff.mid", "Bassline.midi", "Groove.alc", "Strum.alc"])
-    def test_midi_and_live_clip_files_are_refused_before_any_change(self, file_name):
-        track = make_midi_track("Keys")
-        existing = ClipStub("Existing", is_audio=False)
-        track.clip_slots[0].clip = existing
-        script, browser, _ = make_wired_script([track])
-        with pytest.raises(ValueError, match="cannot reliably place MIDI files or Live Clips"):
-            script._load_browser_item(0, CLIPS_URI + file_name)
+    @pytest.mark.parametrize(
+        "file_name,clip_name",
+        [("Riff.mid", "Riff"), ("Bassline.midi", "Bassline"), ("Groove.alc", "Groove")],
+    )
+    def test_clip_file_dropped_on_the_selected_track_lands_in_an_empty_slot(
+        self, file_name: str, clip_name: str
+    ):
+        keys = make_midi_track("Keys", (Device("Wavetable", "InstrumentVector", "Wavetable", device_type=1),))
+        existing = ClipStub("Verse Chords", is_audio=False)
+        keys.clip_slots[0].clip = existing
+        script, browser, _ = make_wired_script([keys, make_audio_track("Guitar")])
+        script._song.view.highlighted_clip_slot = keys.clip_slots[0]
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            listing = json.loads(
+                tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Clips")
+            )
+            uri = next(i["uri"] for i in listing["items"] if i["name"] == file_name)
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, uri)
+
+        assert reply == f"Loaded '{file_name}' on track 1 ('Keys') as clip '{clip_name}' in slot 2."
+        assert keys.clip_slots[0].clip is existing
+        assert keys.clip_slots[1].clip.name == clip_name
+        assert [t.name for t in script._song.tracks] == ["Keys", "Guitar"]
+        assert [d.name for d in keys.devices] == ["Wavetable"]
+        browser.load_item.assert_called_once()
+
+    def test_clip_file_dropped_in_the_selected_tracks_arrangement_reports_its_bar(self):
+        keys = make_midi_track("Keys")
+        keys.arrangement_clips = [ClipStub("Intro", is_audio=False)]
+        script, _, _ = make_wired_script([keys], clip_file_drop="selected_arrangement")
+        script._song.current_song_time = 8.0
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply == "Loaded 'Riff.mid' on track 1 ('Keys') as clip 'Riff' in the Arrangement at bar 3."
+
+    @pytest.mark.parametrize(
+        "drop,location",
+        [("new_track_slot", "slot 1"), ("new_track_arrangement", "the Arrangement at bar 3")],
+    )
+    def test_clip_file_live_puts_on_a_new_track_is_reported_on_that_track(self, drop, location):
+        keys = make_midi_track("Keys")
+        existing = ClipStub("Verse Chords", is_audio=False)
+        keys.clip_slots[0].clip = existing
+        script, _, _ = make_wired_script([keys, make_audio_track("Guitar")], clip_file_drop=drop)
+        script._song.current_song_time = 8.0
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Groove.alc")
+
+        assert reply == (
+            f"Loaded 'Groove.alc' onto new track 2 ('Groove') as clip 'Groove' in {location}. "
+            "Live put it on a new track rather than the requested track 1."
+        )
+        assert [t.name for t in script._song.tracks] == ["Keys", "Groove", "Guitar"]
+        assert keys.clip_slots[0].clip is existing
+        assert not keys.clip_slots[1].has_clip
+
+    @pytest.mark.parametrize("file_name", ["Riff.mid", "Bassline.midi"])
+    def test_midi_file_on_audio_track_refused_without_changing_live_state(self, file_name):
+        audio = make_audio_track("Guitar")
+        keys = make_midi_track("Keys")
+        script, browser, view = make_wired_script([keys, audio])
+        script._song.view.selected_track = keys
+        script._song.view.highlighted_clip_slot = keys.clip_slots[0]
+        before_tracks = list(script._song.tracks)
+        with pytest.raises(ValueError, match="onto audio track 'Guitar': choose a MIDI track"):
+            script._load_browser_item(1, CLIPS_URI + file_name)
+        assert script._song.tracks == before_tracks
+        assert script._song.view.selected_track is keys
+        assert script._song.view.highlighted_clip_slot is keys.clip_slots[0]
+        browser.load_item.assert_not_called()
+        view.show_view.assert_not_called()
+
+    def test_clip_file_refused_before_loading_when_no_slot_is_empty(self):
+        keys = make_midi_track("Keys")
+        for i, slot in enumerate(keys.clip_slots):
+            slot.clip = ClipStub(f"Existing {i}", is_audio=False)
+        script, browser, _ = make_wired_script([keys])
+
+        with pytest.raises(
+            ValueError, match="Cannot load MIDI file 'Riff.mid' onto track 'Keys': no empty session clip slot"
+        ):
+            script._load_browser_item(0, CLIPS_URI + "Riff.mid")
         browser.load_item.assert_not_called()
         assert script._song.view.selected_track is None
-        assert track.clip_slots[0].clip is existing
-        assert not track.clip_slots[1].has_clip
+
+    def test_clip_file_on_a_group_track_reports_the_new_track_live_made(self):
+        class LiveGroupTrack(Track):
+            @property
+            def arrangement_clips(self):
+                raise RuntimeError("arrangement_clips is only available on MIDI and audio tracks")
+
+            @arrangement_clips.setter
+            def arrangement_clips(self, _value):
+                pass
+
+        group = LiveGroupTrack("Bus")
+        group.is_foldable = True
+        group.has_midi_input = False
+        group.has_audio_input = False
+        group.clip_slots = [ClipSlotStub() for _ in range(2)]
+        script, _, _ = make_wired_script([group], clip_file_drop="new_track_slot")
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply == (
+            "Loaded 'Riff.mid' onto new track 2 ('Riff') as clip 'Riff' in slot 1. "
+            "Live put it on a new track rather than the requested track 1."
+        )
+
+    def test_clip_file_that_changes_nothing_reports_nothing_loaded(self):
+        track = make_midi_track("Keys")
+        script, browser, _ = make_wired_script([track])
+        browser.load_item.side_effect = lambda _item: None
+
+        with pytest.raises(
+            RuntimeError,
+            match="Nothing was loaded: Live did not place MIDI file 'Riff.mid' into clip slot 1 "
+            "on track 'Keys' or on a new track",
+        ):
+            script._load_browser_item(0, CLIPS_URI + "Riff.mid")
+        assert script._song.tracks == [track]
+
+    def test_live_clip_whose_new_track_holds_no_clip_is_an_error(self):
+        script, browser, _ = make_wired_script([make_midi_track("Keys")])
+        browser.load_item.side_effect = lambda _item: script._song.tracks.append(make_midi_track("Groove"))
+
+        with pytest.raises(
+            RuntimeError, match=r"Live created track 2 \('Groove'\) for Live Clip 'Groove.alc' but it holds no clip"
+        ):
+            script._load_browser_item(0, CLIPS_URI + "Groove.alc")
 
     def test_audio_file_refused_without_clip_slots(self):
         track = make_audio_track("Bare Audio", slots=0)
