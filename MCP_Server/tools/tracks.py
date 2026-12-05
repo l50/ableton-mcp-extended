@@ -72,7 +72,7 @@ def get_track_info(ctx: Context, track_index: int, include_clip_slots: bool = Tr
     Besides name, mixer state, clip slots and devices, the reply includes
     input/output routing, monitoring, can_be_armed, implicit_arm, group and
     fold state (is_foldable, fold_state, is_grouped, group_track with its
-    1-based track_index), is_visible, muted_via_solo, is_frozen, color,
+    1-based track_index), is_visible, muted_via_solo, is_frozen, can_be_frozen, color,
     arrangement_clip_count and take_lane_count (null where Live lacks it).
 
     Parameters:

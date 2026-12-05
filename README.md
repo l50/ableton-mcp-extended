@@ -271,6 +271,22 @@ Every step is read back from the Arrangement Editor's accessibility title, which
 
 ---
 
+## Freeze tracks (macOS)
+
+`freeze_tracks(track_indices, timeout=300)` and `unfreeze_tracks(track_indices, timeout=300)`
+process 1-based track numbers sequentially. They select each track, use Live's Arrangement
+context menu through macOS Accessibility, and wait for `is_frozen` to change. The reply
+reports the outcome and elapsed seconds for every attempted track; a timeout or lost
+connection stops the run with an error. Already matching, armed and group tracks are
+skipped; freezing also skips empty tracks and tracks Live reports cannot be frozen.
+Playback, Arrangement Record and Session Record must all be off and are checked again
+before the menu press and while waiting. A transport change stops the run. Since a menu
+press and a transport change cannot be atomic, do not start playback or recording during
+these operations. The Arrangement view must be visible, Accessibility must be granted to
+the MCP server process, and the current Remote Script must be installed. Track names and
+occurrences are rechecked during the run; ambiguous prefix names are refused. Avoid
+renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
+
 ## Take lanes (macOS)
 
 `list_take_lanes(track_index)` lists a track's take lanes and their clips through the Remote Script and changes nothing. `delete_take_lane_clip(track, lane, clip)` and `delete_take_lane(track, lane)` delete one clip of a take lane, or one empty lane (a lane that still has clips is refused). `track_index` is a 1-based track number (`track` may also be a track name); `lane` and `clip` are the 1-based numbers `list_take_lanes` shows, and they shift after a delete, so list again before the next one.
