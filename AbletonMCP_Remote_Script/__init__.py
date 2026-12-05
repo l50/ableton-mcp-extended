@@ -814,6 +814,7 @@ class AbletonMCP(ControlSurface):
                 "is_visible": self._safe_attr(track, "is_visible"),
                 "muted_via_solo": self._safe_attr(track, "muted_via_solo"),
                 "is_frozen": self._safe_attr(track, "is_frozen"),
+                "can_be_frozen": self._safe_attr(track, "can_be_frozen"),
                 "color": self._safe_attr(track, "color"),
                 "arrangement_clip_count": self._arrangement_clip_count(track),
                 "take_lane_count": (len(list(take_lanes))

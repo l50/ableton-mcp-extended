@@ -87,6 +87,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Edit time across every track with `insert_time`, `delete_time`, `cut_time`, `paste_time` and `duplicate_time`: Live's own Insert Silence, Delete Time, Cut Time, Paste Time and Duplicate Time, which move clips, locators, tempo and track automation together. See [Time edits](#time-edits-macos).
     * Write arrangement (track) automation breakpoints at exact beats with `set_track_automation`, song tempo included, and read them back with `get_track_automation`; values are in dB, BPM and Live's other display units. See [Track automation](#track-automation-macos).
     * Read and set a track's Track Delay in milliseconds with `get_track_delay` and `set_track_delay`, by driving the mixer's Track Delay field; each returns the value Live shows, never the value asked for. See [Track Delay](#track-delay-macos).
+    * Freeze or unfreeze tracks with `freeze_tracks` and `unfreeze_tracks`, which use each track's Arrangement context menu and wait for every render to finish. See [Freeze tracks](#freeze-tracks-macos).
     * Capture a plug-in's window as a PNG with `capture_device_window`: it opens or finds the window of a VST, VST3 or AU device, captures that window by its window id, and puts the window, the track selection and the frontmost app back. Optionally captures a numbered sequence while Live plays (`while_playing`). See [Plug-in window capture](#plug-in-window-capture-macos).
     * Every tool that drives Live's UI checks the UI state first and refuses, clicking nothing, in Key Map or MIDI Map mode, with a dialog open, or while Live is playing or recording. See [UI state and safety](#ui-state-and-safety-macos).
 
@@ -240,7 +241,7 @@ Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time sele
 
 `get_ui_state` reports and never refuses. Its `safe_to_drive` is false, with the reasons in `unsafe_reasons`, in Key Map or MIDI Map mode, with any dialog open (the Export dialog, the Save panel, "Save changes?", the crash-recovery prompt and Live's other prompts), while playing or recording, with Computer MIDI Keyboard on, or when something could not be read. A value accessibility cannot tell apart is `null`, never a guess: for example `time_selection.present` is `null` while a view other than the Arrangement has focus. After a crash Live shows a "Report a Crash" help panel in its Learn View; that is a view, not a dialog, so `get_ui_state` reports it as `crash_report_panel: true` without treating the UI as unsafe.
 
-`export_audio`, `export_video`, `clear_selection`, `save_set`, `save_set_as`, the time-edit tools (`insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`), `delete_take_lane_clip`, `delete_take_lane`, `get_track_delay`, `set_track_delay`, `capture_device_window` and `set_track_automation` (and `get_track_automation` when it lists breakpoints) all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
+`export_audio`, `export_video`, `clear_selection`, `save_set`, `save_set_as`, the time-edit tools (`insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`), `delete_take_lane_clip`, `delete_take_lane`, `get_track_delay`, `set_track_delay`, `capture_device_window`, `freeze_tracks`, `unfreeze_tracks` and `set_track_automation` (and `get_track_automation` when it lists breakpoints) all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
 
 `save_set` needs a Set that already has a file (use `save_set_as` for an untitled one), and Live only enables Save while the Set has unsaved changes. Live saves a never-saved Set into a `<name> Project` folder it creates, so `save_set_as` returns the real `path` and the `requested_path`.
 
@@ -270,6 +271,29 @@ Live's Remote Script API cannot reach arrangement envelopes (only clip envelopes
 Every step is read back from the Arrangement Editor's accessibility title, which names the selected lane (`selected on Automation lane Track Volume in Drums`), and the value field is read before Return. After writing, the breakpoints are listed again from Live (values from the label Live shows next to each selected breakpoint) and the envelope is sampled at each requested beat; the reply reports what Live holds and is `ok` only when that matches the request within 0.05 display units and 0.0001 beats. A mismatch is a plain failure, never reported as success. Automation Mode, the Main track's fold (for the tempo lane), the playhead, the breakpoint and time selections and the transport are put back and checked. The track's automation lane is left showing the written parameter (visible in Automation Mode). Live's navigation also stops where a clip starts or ends; such a stop is marked `clip_edge` and nothing is deleted there. Nothing is saved. Each breakpoint takes some seconds.
 
 ---
+
+## Freeze tracks (macOS)
+
+`freeze_tracks(track_indices, timeout=300)` and `unfreeze_tracks(track_indices, timeout=300)`
+process 1-based track numbers sequentially. They select each track, use Live's Arrangement
+context menu through macOS Accessibility, and wait for `is_frozen` to change. They send an
+MCP progress notification after each track, and the reply reports the outcome and elapsed
+seconds for every attempted track; a timeout or lost connection stops the run with an error.
+Socket calls that fail in transit, and Live's own "Timeout waiting for operation" replies,
+are retried; any other error Live reports stops the run at once. While a run is in progress,
+other tools that click or type in Live refuse to start; other calls to Live still work and
+take turns with the run on the shared connection. Already matching, armed and group tracks are
+skipped; freezing also skips empty tracks and tracks Live reports cannot be frozen.
+Playback, Arrangement Record and Session Record must all be off and are checked again
+before the menu press and while waiting. A transport change stops the run. Since a menu
+press and a transport change cannot be atomic, do not start playback or recording during
+these operations. The Arrangement view must be visible, Accessibility must be granted to
+the MCP server process, and the current Remote Script must be installed. Track names and
+occurrences are rechecked during the run. A track header matches when its name equals the
+track name, or is the track name followed by `, ` and a status such as `Frozen`, compared
+case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track named
+`Kick, Sub` is refused as ambiguous. Avoid
+renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
 
 ## Take lanes (macOS)
 
