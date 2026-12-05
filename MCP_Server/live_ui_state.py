@@ -21,6 +21,7 @@ value is ``None`` and ``unreadable`` says why; nothing is guessed.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -575,6 +576,30 @@ def unsafe_reasons(state: dict[str, Any], ignore_transport: bool = False) -> lis
     return reasons
 
 
+UI_CLAIMED = "a freeze_tracks or unfreeze_tracks run is driving Live's UI; wait for it to finish"
+_ui_owner: int | None = None
+_ui_owner_lock = threading.Lock()
+
+
+def claim_ui() -> None:
+    """Reserve Live's UI for this thread until ``release_ui``.
+
+    While it is held, ``require_safe_to_drive`` refuses on every other thread.
+    """
+    global _ui_owner
+    with _ui_owner_lock:
+        if _ui_owner is not None:
+            raise UnsafeUIState([UI_CLAIMED])
+        _ui_owner = threading.get_ident()
+
+
+def release_ui() -> None:
+    """Give up the claim taken by ``claim_ui``."""
+    global _ui_owner
+    with _ui_owner_lock:
+        _ui_owner = None
+
+
 def require_safe_to_drive(
     driver: Any = None,
     armed_reader: Callable[[], list[dict[str, Any]]] | None = None,
@@ -585,6 +610,9 @@ def require_safe_to_drive(
     Call this first in every tool that clicks or types in Live. Returns the
     state it read when it is safe.
     """
+    owner = _ui_owner
+    if owner is not None and owner != threading.get_ident():
+        raise UnsafeUIState([UI_CLAIMED])
     state = read_ui_state(driver, armed_reader)
     reasons = unsafe_reasons(state, ignore_transport=ignore_transport)
     if reasons:

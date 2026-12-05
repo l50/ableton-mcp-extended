@@ -278,8 +278,10 @@ process 1-based track numbers sequentially. They select each track, use Live's A
 context menu through macOS Accessibility, and wait for `is_frozen` to change. They send an
 MCP progress notification after each track, and the reply reports the outcome and elapsed
 seconds for every attempted track; a timeout or lost connection stops the run with an error.
-Socket calls that fail in transit are retried; an error Live itself reports stops the run at
-once. Already matching, armed and group tracks are
+Socket calls that fail in transit, and Live's own "Timeout waiting for operation" replies,
+are retried; any other error Live reports stops the run at once. While a run is in progress,
+other tools that click or type in Live refuse to start; other calls to Live still work and
+take turns with the run on the shared connection. Already matching, armed and group tracks are
 skipped; freezing also skips empty tracks and tracks Live reports cannot be frozen.
 Playback, Arrangement Record and Session Record must all be off and are checked again
 before the menu press and while waiting. A transport change stops the run. Since a menu

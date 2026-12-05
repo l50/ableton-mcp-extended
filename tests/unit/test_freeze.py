@@ -1,10 +1,12 @@
 """No Live socket or UI: exercise the sequential freeze safety logic with fakes."""
 
 import copy
+import threading
 
 import pytest
 
-from MCP_Server import connection, live_freeze
+from MCP_Server import connection, live_freeze, live_ui_state
+from tests.unit.ui_fakes import FakeUI
 
 
 def track(name="Track", **changes):
@@ -287,3 +289,37 @@ def test_only_transport_failures_are_retried(error, retried):
     if not retried:
         assert str(error) in out["stopped"] and out["results"][0]["seconds"] == 0
         assert not menu.opens
+
+
+def test_other_threads_cannot_drive_ui_during_a_run():
+    live = Live([track()])
+    seen = {}
+
+    def other_thread():
+        try:
+            live_ui_state.require_safe_to_drive(FakeUI())
+        except live_ui_state.UnsafeUIState as e:
+            seen["ui"] = str(e)
+        second = Live([track()])
+        seen["second"] = live_freeze.run(
+            [1], True, live=second, menu=Menu(second), guard=lambda: None
+        )["stopped"]
+
+    class Watching(Menu):
+        def press(self, title):
+            worker = threading.Thread(target=other_thread)
+            worker.start()
+            worker.join()
+            seen["own"] = live_ui_state.require_safe_to_drive(FakeUI())["ok"]
+            super().press(title)
+
+    out, _, _ = execute([], live=live, menu=Watching(live))
+    assert out["ok"] and seen["own"] is True
+    assert seen["ui"] == seen["second"] == live_ui_state.UI_CLAIMED
+    after = []
+    worker = threading.Thread(
+        target=lambda: after.append(live_ui_state.require_safe_to_drive(FakeUI())["ok"])
+    )
+    worker.start()
+    worker.join()
+    assert after == [True]

@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -68,6 +70,44 @@ def _reset_global_connection():
 
 def _conn(sock=None):
     return connection.AbletonConnection(host="localhost", port=9877, sock=sock)
+
+
+class _OverlapSocket:
+    """Socket double that notes a second request sent before the first reply was read."""
+
+    def __init__(self):
+        self.pending = []
+        self.overlap = False
+
+    def settimeout(self, value):
+        pass
+
+    def sendall(self, data):
+        if self.pending:
+            self.overlap = True
+        self.pending.append(json.loads(data)["type"])
+
+    def recv(self, _size):
+        time.sleep(0.1)
+        name = self.pending.pop(0)
+        return json.dumps({"status": "success", "result": {"command": name}}).encode()
+
+
+def test_concurrent_commands_on_one_connection_do_not_interleave():
+    sock = _OverlapSocket()
+    conn = _conn(sock=sock)
+    replies = {}
+
+    def call(name):
+        replies[name] = conn.send_command(name)["command"]
+
+    threads = [threading.Thread(target=call, args=(n,)) for n in ("get_cpu_load", "get_recording_status")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not sock.overlap
+    assert replies == {"get_cpu_load": "get_cpu_load", "get_recording_status": "get_recording_status"}
 
 
 # ── AbletonConnection.connect / disconnect ───────────────────────────

@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import socket
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,7 @@ READ_TIMEOUT_SECONDS = 10.0
 MODIFYING_TIMEOUT_SECONDS = 15.0
 # Pause before and after a state-changing command so Live can process it.
 MODIFYING_COMMAND_DELAY_SECONDS = 0.1
+_lock = threading.RLock()
 
 # Commands that change Live's state. Must match the Remote Script's
 # MAIN_THREAD_COMMANDS; tests/unit/test_command_consistency.py enforces this.
@@ -172,52 +174,53 @@ class AbletonConnection:
         failure drops the socket so the next call reconnects, and is raised
         as an AbletonError whose message the tools pass on verbatim.
         """
-        if not self.sock and not self.connect():
-            raise ConnectionError("Not connected to Ableton")
+        with _lock:
+            if not self.sock and not self.connect():
+                raise ConnectionError("Not connected to Ableton")
 
-        command = {"type": command_type, "params": params or {}}
-        is_modifying = command_type in MODIFYING_COMMANDS
-        response_data = b""
-        try:
-            logger.info("Sending command: %s with params: %s", command_type, params)
-            self.sock.sendall(json.dumps(command).encode("utf-8"))
-            logger.info("Command sent, waiting for response...")
-            if is_modifying:
-                time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)
-            self.sock.settimeout(
-                MODIFYING_TIMEOUT_SECONDS if is_modifying else READ_TIMEOUT_SECONDS
-            )
+            command = {"type": command_type, "params": params or {}}
+            is_modifying = command_type in MODIFYING_COMMANDS
+            response_data = b""
+            try:
+                logger.info("Sending command: %s with params: %s", command_type, params)
+                self.sock.sendall(json.dumps(command).encode("utf-8"))
+                logger.info("Command sent, waiting for response...")
+                if is_modifying:
+                    time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)
+                self.sock.settimeout(
+                    MODIFYING_TIMEOUT_SECONDS if is_modifying else READ_TIMEOUT_SECONDS
+                )
 
-            response_data = self.receive_full_response(self.sock)
-            logger.info("Received %d bytes of data", len(response_data))
-            response = json.loads(response_data.decode("utf-8"))
-            logger.info("Response parsed, status: %s", response.get("status", "unknown"))
+                response_data = self.receive_full_response(self.sock)
+                logger.info("Received %d bytes of data", len(response_data))
+                response = json.loads(response_data.decode("utf-8"))
+                logger.info("Response parsed, status: %s", response.get("status", "unknown"))
 
-            if response.get("status") == "error":
-                logger.error("Ableton error: %s", response.get("message"))
-                raise LiveCommandError(response.get("message", "Unknown error from Ableton"))
+                if response.get("status") == "error":
+                    logger.error("Ableton error: %s", response.get("message"))
+                    raise LiveCommandError(response.get("message", "Unknown error from Ableton"))
 
-            if is_modifying:
-                time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)
-            return response.get("result", {})
-        except TimeoutError as e:
-            logger.error("Socket timeout while waiting for response from Ableton")
-            self.sock = None
-            raise AbletonError("Timeout waiting for Ableton response") from e
-        except ConnectionError as e:
-            logger.error("Socket connection error: %s", e)
-            self.sock = None
-            raise AbletonError(f"Connection to Ableton lost: {e}") from e
-        except json.JSONDecodeError as e:
-            logger.error("Invalid JSON response from Ableton: %s", e)
-            if response_data:
-                logger.error("Raw response (first 200 bytes): %r", response_data[:200])
-            self.sock = None
-            raise AbletonError(f"Invalid response from Ableton: {e}") from e
-        except Exception as e:
-            logger.error("Error communicating with Ableton: %s", e)
-            self.sock = None
-            raise AbletonError(f"Communication error with Ableton: {e}") from e
+                if is_modifying:
+                    time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)
+                return response.get("result", {})
+            except TimeoutError as e:
+                logger.error("Socket timeout while waiting for response from Ableton")
+                self.sock = None
+                raise AbletonError("Timeout waiting for Ableton response") from e
+            except ConnectionError as e:
+                logger.error("Socket connection error: %s", e)
+                self.sock = None
+                raise AbletonError(f"Connection to Ableton lost: {e}") from e
+            except json.JSONDecodeError as e:
+                logger.error("Invalid JSON response from Ableton: %s", e)
+                if response_data:
+                    logger.error("Raw response (first 200 bytes): %r", response_data[:200])
+                self.sock = None
+                raise AbletonError(f"Invalid response from Ableton: {e}") from e
+            except Exception as e:
+                logger.error("Error communicating with Ableton: %s", e)
+                self.sock = None
+                raise AbletonError(f"Communication error with Ableton: {e}") from e
 
 
 # The one shared connection, created lazily by the first tool call.
@@ -246,49 +249,50 @@ def _is_alive(conn: AbletonConnection) -> bool:
 
 def close_connection() -> None:
     """Disconnect from Live on server shutdown."""
-    if _ableton_connection is not None:
-        logger.info("Disconnecting from Ableton on shutdown")
-    _drop_connection()
+    with _lock:
+        if _ableton_connection is not None:
+            logger.info("Disconnecting from Ableton on shutdown")
+        _drop_connection()
 
 
 def get_ableton_connection() -> AbletonConnection:
     """Return the shared connection, reconnecting (with retries) if needed."""
     global _ableton_connection
+    with _lock:
+        if _ableton_connection is not None:
+            if _is_alive(_ableton_connection):
+                return _ableton_connection
+            with contextlib.suppress(Exception):
+                _ableton_connection.disconnect()
+            _ableton_connection = None
+            invalidate_external_plugin_cache()
 
-    if _ableton_connection is not None:
-        if _is_alive(_ableton_connection):
-            return _ableton_connection
-        with contextlib.suppress(Exception):
-            _ableton_connection.disconnect()
-        _ableton_connection = None
-        invalidate_external_plugin_cache()
-
-    for attempt in range(1, CONNECT_ATTEMPTS + 1):
-        try:
-            logger.info("Connecting to Ableton (attempt %d/%d)...", attempt, CONNECT_ATTEMPTS)
-            _ableton_connection = AbletonConnection(host=ABLETON_HOST, port=ABLETON_PORT)
-            if _ableton_connection.connect():
-                logger.info("Created new persistent connection to Ableton")
-                try:
-                    _ableton_connection.send_command("get_session_info")
-                    logger.info("Connection validated successfully")
-                    return _ableton_connection
-                except Exception as e:
-                    logger.error("Connection validation failed: %s", e)
+        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            try:
+                logger.info("Connecting to Ableton (attempt %d/%d)...", attempt, CONNECT_ATTEMPTS)
+                _ableton_connection = AbletonConnection(host=ABLETON_HOST, port=ABLETON_PORT)
+                if _ableton_connection.connect():
+                    logger.info("Created new persistent connection to Ableton")
+                    try:
+                        _ableton_connection.send_command("get_session_info")
+                        logger.info("Connection validated successfully")
+                        return _ableton_connection
+                    except Exception as e:
+                        logger.error("Connection validation failed: %s", e)
+                        _drop_connection()
+                else:
+                    _ableton_connection = None
+            except Exception as e:
+                logger.error("Connection attempt %d failed: %s", attempt, e)
+                if _ableton_connection:
                     _drop_connection()
-            else:
-                _ableton_connection = None
-        except Exception as e:
-            logger.error("Connection attempt %d failed: %s", attempt, e)
-            if _ableton_connection:
-                _drop_connection()
 
-        if attempt < CONNECT_ATTEMPTS:
-            time.sleep(CONNECT_RETRY_DELAY_SECONDS)
+            if attempt < CONNECT_ATTEMPTS:
+                time.sleep(CONNECT_RETRY_DELAY_SECONDS)
 
-    logger.error("Failed to connect to Ableton after multiple attempts")
-    raise AbletonError(
-        f"Could not connect to Ableton at {ABLETON_HOST}:{ABLETON_PORT}. "
-        "Make sure Ableton Live is running and the AbletonMCP Remote Script is "
-        "selected under Preferences > Link, Tempo & MIDI > Control Surface."
-    )
+        logger.error("Failed to connect to Ableton after multiple attempts")
+        raise AbletonError(
+            f"Could not connect to Ableton at {ABLETON_HOST}:{ABLETON_PORT}. "
+            "Make sure Ableton Live is running and the AbletonMCP Remote Script is "
+            "selected under Preferences > Link, Tempo & MIDI > Control Surface."
+        )

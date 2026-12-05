@@ -128,14 +128,15 @@ def run(
     across a change in their count, so such a change is refused.
     """
     result: dict[str, Any] = {"ok": False, "results": [], "stopped": None}
-    live = live or connection.get_ableton_connection()
     menu = menu or Menu()
     guard = guard or live_ui_state.require_safe_to_drive
 
     def send(command: str, params: dict | None = None) -> Any:
         for attempt in range(12):
             try:
-                return live.send_command(command, params or {})
+                return (live or connection.get_ableton_connection()).send_command(
+                    command, params or {}
+                )
             except (connection.AbletonError, OSError) as exc:
                 reported = exc if isinstance(exc, connection.LiveCommandError) else exc.__cause__
                 if attempt == 11 or (
@@ -175,6 +176,7 @@ def run(
         return index, row
 
     entry = None
+    claimed = False
 
     def report(item: dict[str, Any]) -> None:
         if progress is not None:
@@ -193,6 +195,8 @@ def run(
             or not 0 < timeout <= 3600
         ):
             raise FreezeError("timeout must be between 0 and 3600 seconds")
+        live_ui_state.claim_ui()
+        claimed = True
         safe_transport()
         guard()
         initial = names()
@@ -297,4 +301,7 @@ def run(
         if entry is not None and entry["status"] == "error":
             entry.update(reason=str(exc), seconds=round(clock() - start, 2))
             report(entry)
+    finally:
+        if claimed:
+            live_ui_state.release_ui()
     return result
