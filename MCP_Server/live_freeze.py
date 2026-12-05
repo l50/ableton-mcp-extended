@@ -28,7 +28,15 @@ on run argv
    end try
   end repeat
   if (count of candidates) is not 1 then return "ERROR: Arrangement outline not unique or unavailable"
-  set rs to (rows of item 1 of candidates whose name starts with (item 1 of argv))
+  set rs to {}
+  considering case
+   repeat with r in rows of item 1 of candidates
+    try
+     set nm to name of r as text
+     if nm is (item 1 of argv) or nm starts with ((item 1 of argv) & ", ") then set end of rs to contents of r
+    end try
+   end repeat
+  end considering
   set n to (item 2 of argv) as integer
   if (count of rs) is not ((item 3 of argv) as integer) then return "ERROR: track rows differ from API"
   perform action "AXShowMenu" of item n of rs
@@ -128,8 +136,12 @@ def run(
         for attempt in range(12):
             try:
                 return live.send_command(command, params or {})
-            except (connection.AbletonError, ConnectionError, TimeoutError, OSError):
-                if attempt == 11:
+            except (connection.AbletonError, OSError) as exc:
+                reported = exc if isinstance(exc, connection.LiveCommandError) else exc.__cause__
+                if attempt == 11 or (
+                    isinstance(reported, connection.LiveCommandError)
+                    and not str(reported).startswith("Timeout waiting")
+                ):
                     raise
                 sleep(5)
         raise FreezeError("Live did not respond")
@@ -149,9 +161,9 @@ def run(
     def resolve(target: dict[str, Any]) -> tuple[int, int]:
         current = names()
         matches = [i for i, name in enumerate(current) if name == target["name"]]
-        # The accessibility prefix match must have the same cardinality as exact API names.
-        prefix = [name for name in current if name.startswith(target["name"])]
-        if len(matches) != target["count"] or len(prefix) != len(matches):
+        # A row matches its exact name or the name plus a ", <status>" suffix.
+        suffixed = [name for name in current if name.startswith(target["name"] + ", ")]
+        if len(matches) != target["count"] or suffixed:
             raise FreezeError(f"track identity for {target['name']!r} is ambiguous or changed")
         return matches[target["occurrence"] - 1], len(matches)
 

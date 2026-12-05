@@ -83,6 +83,10 @@ class AbletonError(Exception):
     """A command could not be delivered to Live or Live reported a failure."""
 
 
+class LiveCommandError(AbletonError):
+    """Live received the command and answered with an error status."""
+
+
 @dataclass
 class AbletonConnection:
     """One TCP connection to the Remote Script, speaking newline-free JSON."""
@@ -191,7 +195,7 @@ class AbletonConnection:
 
             if response.get("status") == "error":
                 logger.error("Ableton error: %s", response.get("message"))
-                raise AbletonError(response.get("message", "Unknown error from Ableton"))
+                raise LiveCommandError(response.get("message", "Unknown error from Ableton"))
 
             if is_modifying:
                 time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)

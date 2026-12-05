@@ -275,16 +275,21 @@ Every step is read back from the Arrangement Editor's accessibility title, which
 
 `freeze_tracks(track_indices, timeout=300)` and `unfreeze_tracks(track_indices, timeout=300)`
 process 1-based track numbers sequentially. They select each track, use Live's Arrangement
-context menu through macOS Accessibility, and wait for `is_frozen` to change. The reply
-reports the outcome and elapsed seconds for every attempted track; a timeout or lost
-connection stops the run with an error. Already matching, armed and group tracks are
+context menu through macOS Accessibility, and wait for `is_frozen` to change. They send an
+MCP progress notification after each track, and the reply reports the outcome and elapsed
+seconds for every attempted track; a timeout or lost connection stops the run with an error.
+Socket calls that fail in transit are retried; an error Live itself reports stops the run at
+once. Already matching, armed and group tracks are
 skipped; freezing also skips empty tracks and tracks Live reports cannot be frozen.
 Playback, Arrangement Record and Session Record must all be off and are checked again
 before the menu press and while waiting. A transport change stops the run. Since a menu
 press and a transport change cannot be atomic, do not start playback or recording during
 these operations. The Arrangement view must be visible, Accessibility must be granted to
 the MCP server process, and the current Remote Script must be installed. Track names and
-occurrences are rechecked during the run; ambiguous prefix names are refused. Avoid
+occurrences are rechecked during the run. A track header matches when its name equals the
+track name, or is the track name followed by `, ` and a status such as `Frozen`, compared
+case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track named
+`Kick, Sub` is refused as ambiguous. Avoid
 renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
 
 ## Take lanes (macOS)

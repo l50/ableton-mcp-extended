@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from MCP_Server import live_freeze
+from MCP_Server import connection, live_freeze
 
 
 def track(name="Track", **changes):
@@ -154,8 +154,17 @@ def test_recording_collision_stops_before_next_track():
     assert len(out["results"]) == 1 and len(menu.presses) == 1
 
 
-def test_prefix_collision_refused():
-    out, _, menu = execute([track("a"), track("ab")])
+@pytest.mark.parametrize(
+    "names", [["Kick", "Kick Sub"], ["Snare", "Snare Bottom"], ["Bass", "bass DI"]]
+)
+def test_name_prefix_of_another_track_is_frozen(names):
+    out, _, menu = execute([track(n) for n in names])
+    assert out["ok"] and out["results"][0]["status"] == "completed"
+    assert menu.opens == [(names[0], 1, 1, "Freeze Track")]
+
+
+def test_status_suffix_collision_refused():
+    out, _, menu = execute([track("Kick"), track("Kick, Sub")])
     assert not out["ok"] and "ambiguous" in out["stopped"] and not menu.opens
 
 
@@ -238,3 +247,43 @@ def test_progress_reports_each_completed_or_skipped_track():
         (1, 2, "completed"),
         (2, 2, "skipped"),
     ]
+
+
+def live_error(message):
+    try:
+        raise connection.LiveCommandError(message)
+    except connection.LiveCommandError as e:
+        try:
+            raise connection.AbletonError(f"Communication error with Ableton: {message}") from e
+        except connection.AbletonError as wrapped:
+            return wrapped
+
+
+@pytest.mark.parametrize(
+    "error,retried",
+    [
+        (live_error("Unknown command: select_track"), False),
+        (connection.LiveCommandError("Track index out of range"), False),
+        (live_error("Timeout waiting for operation to complete"), True),
+        (connection.AbletonError("Communication error with Ableton: No data received"), True),
+        (TimeoutError("timed out"), True),
+    ],
+)
+def test_only_transport_failures_are_retried(error, retried):
+    live = Live([track()])
+    send = live.send_command
+    failures = [1]
+
+    def failing(command, params):
+        if command == "select_track" and failures[0]:
+            failures[0] -= 1
+            raise error
+        return send(command, params)
+
+    live.send_command = failing
+    out, _, menu = execute([], live=live)
+    assert out["ok"] is retried
+    assert len([c for c, _ in live.calls if c == "select_track"]) == (1 if retried else 0)
+    if not retried:
+        assert str(error) in out["stopped"] and out["results"][0]["seconds"] == 0
+        assert not menu.opens
