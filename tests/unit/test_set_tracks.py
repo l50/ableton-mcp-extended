@@ -930,10 +930,6 @@ class TestBrowserUiFallback:
         assert [t["name"] for t in live_silent.tracks] == ["1-MIDI"]
 
     def test_build_script_and_platform_checks(self):
-        script = live_set_tracks.build_script()
-        assert "function stDispatch(cmd, p)" in script
-        assert "function dispatchUiBase(cmd, p)" in script
-
         with patch.object(live_export, "JXA_DRIVER", "no dispatch here"):
             with pytest.raises(live_set_tracks.SetTracksError, match="dispatchUi was not found"):
                 live_set_tracks.build_script()

@@ -531,6 +531,19 @@ def standard_world(**overrides: Any) -> dict[str, Any]:
 
 
 class TestSetTracksJxaUnderNode:
+    def test_set_tracks_ops_and_base_ui_ops_share_one_dispatcher(self):
+        out = run_jxa_in_node(
+            standard_world(),
+            [
+                {"op": "st_prepare", "bring_to_front": True},
+                {"op": "menu_item", "menu": "View", "item": "Browser"},
+            ],
+        )
+        assert out["results"] == [
+            {"ok": True, "browser_was_on": True},
+            {"found": True, "name": "Browser", "enabled": True},
+        ]
+
     def test_expand_copy_paste_and_cleanup_round_trip(self):
         world = standard_world(browser_shown=False)
         out = run_jxa_in_node(
