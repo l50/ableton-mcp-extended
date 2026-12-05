@@ -2232,10 +2232,12 @@ class AbletonMCP(ControlSurface):
                 "the track has no session clip slots".format(label, item_name, track.name)
             )
         highlighted = getattr(self._song.view, "highlighted_clip_slot", None)
-        if highlighted is not None and not getattr(highlighted, "has_clip", False):
+        if highlighted is not None:
             for idx, slot in enumerate(clip_slots):
                 if self._same_live_object(slot, highlighted):
-                    return idx, slot
+                    if not getattr(slot, "has_clip", False):
+                        return idx, slot
+                    break
         for idx, slot in enumerate(clip_slots):
             if not getattr(slot, "has_clip", False):
                 return idx, slot
@@ -2409,9 +2411,10 @@ class AbletonMCP(ControlSurface):
 
         Audio files on audio tracks, MIDI files (refused on audio tracks) and
         Live Clips load with an empty Session slot on the track highlighted,
-        never over an existing clip; Live may put the clip in that slot, in the
-        track's Arrangement, or on a new track, and the result names where it
-        went. Audio files on MIDI tracks load as Simpler.
+        never over an existing clip; Live may put the clip in that slot, in
+        another empty slot, in the track's Arrangement, or on a new track, and
+        the result names where it went. Audio files on MIDI tracks load as
+        Simpler.
         """
         try:
             if track_index < 0 or track_index >= len(self._song.tracks):

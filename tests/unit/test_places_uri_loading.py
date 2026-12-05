@@ -789,6 +789,13 @@ class TestPlacesAndRootsUriLoading:
                     )
                 return self.clip is not None
 
+            def __eq__(self, other: object) -> bool:
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TClipSlotPyHandle is no longer valid"
+                    )
+                return self is other
+
         class InvalidatingClip(ClipStub):
             def __init__(self, name: str, start_time: float = 0.0, is_audio: bool = False):
                 super().__init__(name, is_audio=is_audio)
@@ -950,6 +957,18 @@ class TestPlacesAndRootsUriLoading:
         assert reply5 == (
             "Loaded 'Groove.alc' on track 1 ('Lead') as clip 'Groove' in the Arrangement at bar 5."
         )
+
+        stale_highlighted = InvalidatingClipSlot()
+        stale_highlighted._invalidated = True
+        keys3 = make_midi_track("Pad")
+        script6, _, _ = make_wired_script([keys3])
+        script6._song.view.highlighted_clip_slot = stale_highlighted
+        conn6 = wire_mcp_to_script(script6)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn6):
+            reply6 = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply6 == "Loaded 'Riff.mid' on track 1 ('Pad') as clip 'Riff' in slot 1."
 
     def test_clip_file_that_changes_nothing_reports_nothing_loaded(self):
         track = make_midi_track("Keys")
