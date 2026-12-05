@@ -2214,6 +2214,15 @@ class AbletonMCP(ControlSurface):
             return "live_clip"
         return None
 
+    def _same_live_object(self, a, b):
+        """Whether *a* and *b* refer to the same Live object, treating invalid handles as unequal."""
+        if a is b:
+            return True
+        try:
+            return bool(a == b)
+        except Exception:
+            return False
+
     def _pick_empty_clip_slot(self, track, label, item_name):
         """Return (slot_index, slot) of an empty Session clip slot on *track*, or raise."""
         clip_slots = list(getattr(track, "clip_slots", None) or [])
@@ -2225,7 +2234,7 @@ class AbletonMCP(ControlSurface):
         highlighted = getattr(self._song.view, "highlighted_clip_slot", None)
         if highlighted is not None and not getattr(highlighted, "has_clip", False):
             for idx, slot in enumerate(clip_slots):
-                if slot is highlighted or slot == highlighted:
+                if self._same_live_object(slot, highlighted):
                     return idx, slot
         for idx, slot in enumerate(clip_slots):
             if not getattr(slot, "has_clip", False):
@@ -2239,7 +2248,7 @@ class AbletonMCP(ControlSurface):
         """Indices in the Set's tracks now of tracks missing from *before_tracks*."""
         return [
             i for i, t in enumerate(self._song.tracks)
-            if not any(t is old or t == old for old in before_tracks)
+            if not any(self._same_live_object(t, old) for old in before_tracks)
         ]
 
     def _track_arrangement_clips(self, track):
@@ -2252,7 +2261,7 @@ class AbletonMCP(ControlSurface):
         """Yield the highlighted slot first, then any other slot not filled before loading."""
         yield slot_index, slot
         try:
-            clip_slots = getattr(track, "clip_slots", None) or []
+            clip_slots = list(getattr(track, "clip_slots", None) or [])
         except Exception:
             return
         for i, candidate in enumerate(clip_slots):
@@ -2262,9 +2271,14 @@ class AbletonMCP(ControlSurface):
     def _new_clip_fields(self, track, before_arrangement, item_name, slots=None):
         """Name and location of a clip on *track* that is in *slots* or new to its Arrangement."""
         if slots is None:
-            slots = enumerate(getattr(track, "clip_slots", None) or [])
+            try:
+                slots = enumerate(list(getattr(track, "clip_slots", None) or []))
+            except Exception:
+                slots = ()
         for slot_index, slot in slots:
-            if getattr(slot, "has_clip", False):
+            try:
+                if not getattr(slot, "has_clip", False):
+                    continue
                 clip = getattr(slot, "clip", None)
                 fields = {
                     "clip_name": getattr(clip, "name", None) or item_name,
@@ -2273,21 +2287,26 @@ class AbletonMCP(ControlSurface):
                 if getattr(clip, "is_audio_clip", False):
                     fields["file_path"] = getattr(clip, "file_path", None)
                 return fields
+            except Exception:
+                continue
         try:
             arrangement_clips = self._track_arrangement_clips(track)
         except Exception:
             arrangement_clips = []
         for clip in arrangement_clips:
-            if not any(clip is old or clip == old for old in before_arrangement):
-                fields = {
-                    "clip_name": getattr(clip, "name", None) or item_name,
-                    "arrangement_start": getattr(clip, "start_time", 0.0),
-                    "signature_numerator": getattr(self._song, "signature_numerator", 4),
-                    "signature_denominator": getattr(self._song, "signature_denominator", 4),
-                }
-                if getattr(clip, "is_audio_clip", False):
-                    fields["file_path"] = getattr(clip, "file_path", None)
-                return fields
+            if not any(self._same_live_object(clip, old) for old in before_arrangement):
+                try:
+                    fields = {
+                        "clip_name": getattr(clip, "name", None) or item_name,
+                        "arrangement_start": getattr(clip, "start_time", 0.0),
+                        "signature_numerator": getattr(self._song, "signature_numerator", 4),
+                        "signature_denominator": getattr(self._song, "signature_denominator", 4),
+                    }
+                    if getattr(clip, "is_audio_clip", False):
+                        fields["file_path"] = getattr(clip, "file_path", None)
+                    return fields
+                except Exception:
+                    continue
         return None
 
     def _load_clip_file(self, app, track, track_index, item, item_uri, label):

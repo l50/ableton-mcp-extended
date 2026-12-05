@@ -776,6 +776,32 @@ class TestPlacesAndRootsUriLoading:
         assert reply == "Loaded 'Groove.alc' on track 1 ('Groove') as clip 'Groove' in slot 1."
 
     def test_invalidated_track_handle_after_load_falls_back_to_preload_name(self):
+        class InvalidatingClipSlot(ClipSlotStub):
+            def __init__(self, clip: ClipStub | None = None):
+                super().__init__(clip)
+                self._invalidated = False
+
+            @property
+            def has_clip(self) -> bool:
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TClipSlotPyHandle is no longer valid"
+                    )
+                return self.clip is not None
+
+        class InvalidatingClip(ClipStub):
+            def __init__(self, name: str, start_time: float = 0.0, is_audio: bool = False):
+                super().__init__(name, is_audio=is_audio)
+                self.start_time = start_time
+                self._invalidated = False
+
+            def __eq__(self, other: object) -> bool:
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TClipPyHandle is no longer valid"
+                    )
+                return self is other
+
         class InvalidatingTrack(Track):
             def __init__(self, name: str):
                 super().__init__(name)
@@ -783,7 +809,20 @@ class TestPlacesAndRootsUriLoading:
                 self._name = name
                 self.has_midi_input = False
                 self.has_audio_input = True
-                self._slots = [ClipSlotStub() for _ in range(4)]
+                self._slots = [InvalidatingClipSlot() for _ in range(4)]
+
+            def invalidate(self, include_slots: bool = False) -> None:
+                self._invalidated = True
+                if include_slots:
+                    for slot in self._slots:
+                        slot._invalidated = True
+
+            def __eq__(self, other: object) -> bool:
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TTrackPyHandle is no longer valid"
+                    )
+                return self is other
 
             @property
             def name(self):
@@ -826,7 +865,7 @@ class TestPlacesAndRootsUriLoading:
 
         def load_and_invalidate(_item):
             audio._slots[0].clip = ClipStub("Chill Riff", "/synthetic/Chill Riff.wav")
-            audio._invalidated = True
+            audio.invalidate()
 
         browser.load_item.side_effect = load_and_invalidate
         conn = wire_mcp_to_script(script)
@@ -844,7 +883,7 @@ class TestPlacesAndRootsUriLoading:
         script2, browser2, _ = make_wired_script([audio2])
 
         def invalidate_and_spawn(_item):
-            audio2._invalidated = True
+            audio2.invalidate(include_slots=True)
             new_track = make_midi_track("Groove")
             new_track.clip_slots[0].clip = ClipStub("Groove", is_audio=False)
             script2._song.tracks.append(new_track)
@@ -862,7 +901,7 @@ class TestPlacesAndRootsUriLoading:
 
         audio3 = InvalidatingTrack("Bass")
         script3, browser3, _ = make_wired_script([audio3])
-        browser3.load_item.side_effect = lambda _item: setattr(audio3, "_invalidated", True)
+        browser3.load_item.side_effect = lambda _item: audio3.invalidate(include_slots=True)
 
         with pytest.raises(
             RuntimeError,
@@ -872,6 +911,45 @@ class TestPlacesAndRootsUriLoading:
             script3._load_browser_item(
                 0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
             )
+
+        keys = make_midi_track("Keys")
+        keys.clip_slots = [InvalidatingClipSlot() for _ in range(4)]
+        script4, browser4, _ = make_wired_script([keys])
+
+        def invalidate_slot_and_refresh(_item):
+            keys.clip_slots[0]._invalidated = True
+            fresh_slots = [ClipSlotStub() for _ in range(4)]
+            fresh_slots[1].clip = ClipStub("Riff", is_audio=False)
+            keys.clip_slots = fresh_slots
+
+        browser4.load_item.side_effect = invalidate_slot_and_refresh
+        conn4 = wire_mcp_to_script(script4)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn4):
+            reply4 = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply4 == "Loaded 'Riff.mid' on track 1 ('Keys') as clip 'Riff' in slot 2."
+
+        keys2 = make_midi_track("Lead")
+        old_arr_clip = InvalidatingClip("Intro", start_time=0.0, is_audio=False)
+        keys2.arrangement_clips = [old_arr_clip]
+        script5, browser5, _ = make_wired_script([keys2])
+
+        def invalidate_arrangement_clip_and_add(_item):
+            old_arr_clip._invalidated = True
+            new_arr_clip = ClipStub("Groove", is_audio=False)
+            new_arr_clip.start_time = 16.0
+            keys2.arrangement_clips = [old_arr_clip, new_arr_clip]
+
+        browser5.load_item.side_effect = invalidate_arrangement_clip_and_add
+        conn5 = wire_mcp_to_script(script5)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn5):
+            reply5 = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Groove.alc")
+
+        assert reply5 == (
+            "Loaded 'Groove.alc' on track 1 ('Lead') as clip 'Groove' in the Arrangement at bar 5."
+        )
 
     def test_clip_file_that_changes_nothing_reports_nothing_loaded(self):
         track = make_midi_track("Keys")
