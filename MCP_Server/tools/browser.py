@@ -69,32 +69,33 @@ def _is_builtin_category_uri(uri: str) -> bool:
     return uri.startswith("query:") and not uri.startswith(PLACES_QUERY_URI_PREFIXES)
 
 
+def _clip_location(result: dict[str, Any]) -> str:
+    """Where a loaded clip sits: its 1-based Session slot or its Arrangement bar."""
+    if "clip_slot" in result:
+        return f"slot {int(result['clip_slot']) + 1}"
+    bar = beat_to_bar(
+        float(result.get("arrangement_start", 0.0)),
+        int(result.get("signature_numerator", DEFAULT_TIME_SIGNATURE[0])),
+        int(result.get("signature_denominator", DEFAULT_TIME_SIGNATURE[1])),
+    )
+    return f"the Arrangement at bar {bar}"
+
+
 def _format_created_item_reply(result: dict[str, Any], track_index: int, uri: str) -> str:
     """Format a load reply naming the created track, clip or device, and 1-based position."""
     item_name = result.get("item_name", uri)
     track_name = result.get("track_name", "?")
+    clip_name = result.get("clip_name", item_name)
     if result.get("created") == "track":
-        clip_name = result.get("clip_name", item_name)
-        if "clip_slot" in result:
-            location = f"Session slot {int(result['clip_slot']) + 1}"
-        else:
-            bar = beat_to_bar(
-                float(result.get("arrangement_start", 0.0)),
-                int(result.get("signature_numerator", DEFAULT_TIME_SIGNATURE[0])),
-                int(result.get("signature_denominator", DEFAULT_TIME_SIGNATURE[1])),
-            )
-            location = f"the Arrangement at bar {bar}"
         return (
             f"Loaded '{item_name}' onto new track {int(result.get('track_index', 0)) + 1} "
-            f"('{track_name}') as clip '{clip_name}' in {location}. Live places MIDI files "
-            f"and Live Clips on a new track, not on the requested track {track_index}."
+            f"('{track_name}') as clip '{clip_name}' in {_clip_location(result)}. Live put it "
+            f"on a new track rather than the requested track {track_index}."
         )
     if result.get("created") == "clip":
-        clip_name = result.get("clip_name", item_name)
-        slot_number = int(result.get("clip_slot", 0)) + 1
         return (
             f"Loaded '{item_name}' on track {track_index} ('{track_name}') "
-            f"as clip '{clip_name}' in slot {slot_number}."
+            f"as clip '{clip_name}' in {_clip_location(result)}."
         )
     device_name = result.get("device_name", "?")
     device_number = int(result.get("device_index", 0)) + 1
@@ -118,8 +119,9 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     Any loadable item (instrument, effect, preset, rack, plug-in, audio file, or
     .mid/.alc clip file) listed under built-in categories, User Library, Current
     Project, Packs or Places (including numbered "Places/<name> (k)" folders)
-    loads by its listed uri with load_instrument_or_effect; Live puts .mid/.alc
-    clip files on a new track rather than the one passed.
+    loads by its listed uri with load_instrument_or_effect; a .mid/.alc clip
+    file lands in an empty Session slot on that track or on a new track, as the
+    reply says.
     Tracks inside another Live Set (.als) are listed and imported with
     list_set_tracks and load_set_track. load_device_from_path remains for
     loading a .adv, .adg or .amxd file directly by folder-name path (checking
@@ -167,8 +169,8 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       rack, plug-in, audio file such as .wav, .aif, .flac or .mp3, MIDI file
       (.mid) or Live Clip (.alc)) loads via load_instrument_or_effect, including
       items under Places (and numbered 'Places/<name> (k)' folders), User
-      Library, Current Project and Packs. Live puts MIDI files and Live Clips
-      on a new track rather than the one passed. Tracks inside a .als Live Set have no
+      Library, Current Project and Packs. A MIDI file or Live Clip lands in an
+      empty Session slot on that track or on a new track, as the reply says. Tracks inside a .als Live Set have no
       children in this listing; use list_set_tracks and load_set_track to list
       and import them. Use load_device_from_path when loading a .adv, .adg or
       .amxd file directly by folder-name path without browsing for a URI first,
@@ -193,14 +195,15 @@ def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     Searches built-in categories (instruments, sounds, drums, audio effects,
     MIDI effects, plugins), Places roots (User Library, Current Project, Packs),
     and user-added Places folders. Loading an audio file places a Session audio
-    clip on an audio track or a Simpler device on a MIDI track. Audio clips go
-    into the highlighted or first empty clip slot and never replace an existing
-    clip; group tracks, non-MIDI non-audio tracks, and tracks with no empty clip
-    slot are refused before anything changes. MIDI files (.mid, .midi) and Live
-    Clips (.alc) are placed by Live on a new track, not on track_index; the
-    reply names the new track (1-based), its clip, and where the clip sits
-    (Session slot or Arrangement bar), or an error when no new track with a
-    clip appears. Audio files and items under
+    clip on an audio track or a Simpler device on a MIDI track. Audio files,
+    MIDI files (.mid, .midi) and Live Clips (.alc) load with the highlighted or
+    first empty Session clip slot on the track selected and never replace an
+    existing clip; a track with no empty clip slot is refused before anything
+    changes, as are group and non-MIDI non-audio tracks for audio files. Live
+    may put a MIDI file or Live Clip on a new track instead of track_index; the
+    reply names the track that got the clip (1-based), the clip, and where it
+    sits (Session slot or Arrangement bar), and an error says nothing was
+    loaded when no clip appears. Audio files and items under
     Places, User Library, Current Project or Packs report what was created, the
     track, and the 1-based slot or device position; built-in category items
     report the new devices on the track. For tracks inside
