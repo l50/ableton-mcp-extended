@@ -7,7 +7,7 @@ from functools import partial
 import anyio
 from mcp.server.fastmcp import Context
 
-from MCP_Server import live_freeze
+from MCP_Server import live_freeze, live_ui_state
 from MCP_Server.app import mcp
 
 logger = logging.getLogger(__name__)
@@ -21,9 +21,16 @@ async def _run(freeze: bool, ctx: Context, indices: list[int], timeout: float) -
         except Exception:
             logger.warning("Could not report freeze progress", exc_info=True)
 
-    result = await anyio.to_thread.run_sync(
-        partial(live_freeze.run, indices, freeze, timeout, progress=progress)
-    )
+    try:
+        claim = live_ui_state.claim_ui()
+    except live_ui_state.UnsafeUIState as exc:
+        return json.dumps({"ok": False, "results": [], "stopped": str(exc)})
+    try:
+        result = await anyio.to_thread.run_sync(
+            partial(live_freeze.run, indices, freeze, timeout, progress=progress, claim=claim)
+        )
+    finally:
+        live_ui_state.release_ui(claim)
     return json.dumps(result)
 
 

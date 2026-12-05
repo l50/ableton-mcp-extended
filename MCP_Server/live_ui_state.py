@@ -577,41 +577,44 @@ def unsafe_reasons(state: dict[str, Any], ignore_transport: bool = False) -> lis
 
 
 UI_CLAIMED = "a freeze_tracks or unfreeze_tracks run is driving Live's UI; wait for it to finish"
-_ui_owner: int | None = None
-_ui_owner_lock = threading.Lock()
+_ui_claim: object | None = None
+_ui_claim_lock = threading.Lock()
 
 
-def claim_ui() -> None:
-    """Reserve Live's UI for this thread until ``release_ui``.
+def claim_ui() -> object:
+    """Reserve Live's UI and return the token that ``release_ui`` gives back.
 
-    While it is held, ``require_safe_to_drive`` refuses on every other thread.
+    While it is held, ``require_safe_to_drive`` refuses unless passed the token.
     """
-    global _ui_owner
-    with _ui_owner_lock:
-        if _ui_owner is not None:
+    global _ui_claim
+    with _ui_claim_lock:
+        if _ui_claim is not None:
             raise UnsafeUIState([UI_CLAIMED])
-        _ui_owner = threading.get_ident()
+        _ui_claim = object()
+        return _ui_claim
 
 
-def release_ui() -> None:
-    """Give up the claim taken by ``claim_ui``."""
-    global _ui_owner
-    with _ui_owner_lock:
-        _ui_owner = None
+def release_ui(claim: object) -> None:
+    """Give up the claim ``claim_ui`` returned."""
+    global _ui_claim
+    with _ui_claim_lock:
+        if _ui_claim is claim:
+            _ui_claim = None
 
 
 def require_safe_to_drive(
     driver: Any = None,
     armed_reader: Callable[[], list[dict[str, Any]]] | None = None,
     ignore_transport: bool = False,
+    claim: object | None = None,
 ) -> dict[str, Any]:
     """Read the UI state and raise ``UnsafeUIState`` unless it is safe to drive.
 
     Call this first in every tool that clicks or types in Live. Returns the
-    state it read when it is safe.
+    state it read when it is safe. ``claim`` is the holder's ``claim_ui`` token.
     """
-    owner = _ui_owner
-    if owner is not None and owner != threading.get_ident():
+    held = _ui_claim
+    if held is not None and held is not claim:
         raise UnsafeUIState([UI_CLAIMED])
     state = read_ui_state(driver, armed_reader)
     reasons = unsafe_reasons(state, ignore_transport=ignore_transport)

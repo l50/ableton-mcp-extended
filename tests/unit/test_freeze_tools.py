@@ -22,6 +22,7 @@ sys.path.insert(0, REPO_ROOT)
 from MCP_Server import connection, live_freeze, live_ui_state  # noqa: E402
 from MCP_Server.tools import freeze  # noqa: E402
 from tests.unit.test_freeze import Live, Menu, track  # noqa: E402
+from tests.unit.ui_fakes import FakeUI  # noqa: E402
 
 # Drives the tool through the real FastMCP server and client in a fresh
 # interpreter, because other test modules replace mcp in sys.modules.
@@ -43,7 +44,7 @@ def recording(command, params):
 live.send_command = recording
 connection.get_ableton_connection = lambda: live
 live_freeze.Menu = lambda: Menu(live)
-live_ui_state.require_safe_to_drive = lambda: None
+live_ui_state.require_safe_to_drive = lambda **_: None
 
 async def main():
     seen = []
@@ -86,7 +87,7 @@ def _fake_live(monkeypatch, tracks):
     live = Live(tracks)
     monkeypatch.setattr(connection, "get_ableton_connection", lambda: live)
     monkeypatch.setattr(live_freeze, "Menu", lambda: Menu(live))
-    monkeypatch.setattr(live_ui_state, "require_safe_to_drive", lambda: None)
+    monkeypatch.setattr(live_ui_state, "require_safe_to_drive", lambda **_: None)
     return live
 
 
@@ -118,3 +119,59 @@ def test_progress_failure_is_logged_and_run_continues(monkeypatch, caplog):
     assert out["ok"] and all(t["is_frozen"] for t in live.tracks)
     failures = [r for r in caplog.records if "Could not report freeze progress" in r.message]
     assert len(failures) == 2 and "client went away" in str(failures[0].exc_info[1])
+
+
+_REAL_GUARD = live_ui_state.require_safe_to_drive
+
+
+def _ui_refusal():
+    try:
+        _REAL_GUARD(FakeUI())
+    except live_ui_state.UnsafeUIState as e:
+        return str(e)
+    return None
+
+
+def test_claim_is_held_before_the_worker_starts(monkeypatch):
+    started, go = threading.Event(), threading.Event()
+
+    def blocked(*args, **kwargs):
+        started.set()
+        go.wait(5)
+        return {"ok": True, "results": [], "stopped": None}
+
+    monkeypatch.setattr(live_freeze, "run", blocked)
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(freeze.freeze_tracks, MagicMock(), [1])
+            await anyio.to_thread.run_sync(started.wait)
+            during = _ui_refusal()
+            go.set()
+        return during
+
+    assert anyio.run(main) == live_ui_state.UI_CLAIMED
+    assert _ui_refusal() is None
+
+
+def test_run_drives_with_its_claim_and_other_ui_drivers_refuse(monkeypatch):
+    live = _fake_live(monkeypatch, [track("a")])
+    monkeypatch.setattr(
+        live_ui_state,
+        "require_safe_to_drive",
+        lambda claim=None: _REAL_GUARD(FakeUI(), claim=claim),
+    )
+    seen = {}
+
+    class Watching(Menu):
+        def press(self, title):
+            seen["ui"] = _ui_refusal()
+            seen["second"] = json.loads(anyio.run(freeze.freeze_tracks, MagicMock(), [1]))
+            super().press(title)
+
+    monkeypatch.setattr(live_freeze, "Menu", lambda: Watching(live))
+    out = json.loads(anyio.run(freeze.freeze_tracks, MagicMock(), [1]))
+    assert out["ok"] and live.tracks[0]["is_frozen"]
+    assert seen["ui"] == live_ui_state.UI_CLAIMED
+    assert seen["second"] == {"ok": False, "results": [], "stopped": live_ui_state.UI_CLAIMED}
+    assert _ui_refusal() is None

@@ -120,16 +120,18 @@ def run(
     sleep: Any = time.sleep,
     clock: Any = time.monotonic,
     progress: Any = None,
+    claim: Any = None,
 ) -> dict[str, Any]:
     """Run sequentially; stop on transport change, timeout, or lost connection.
 
     Indices are 1-based. Target names and their occurrence are captured before any
     mutation and resolved again at each stage. Duplicate names cannot be tracked
-    across a change in their count, so such a change is refused.
+    across a change in their count, so such a change is refused. ``claim`` is
+    the caller's ``live_ui_state.claim_ui`` token, which the UI guard accepts.
     """
     result: dict[str, Any] = {"ok": False, "results": [], "stopped": None}
     menu = menu or Menu()
-    guard = guard or live_ui_state.require_safe_to_drive
+    guard = guard or (lambda: live_ui_state.require_safe_to_drive(claim=claim))
 
     def send(command: str, params: dict | None = None) -> Any:
         for attempt in range(12):
@@ -176,7 +178,6 @@ def run(
         return index, row
 
     entry = None
-    claimed = False
 
     def report(item: dict[str, Any]) -> None:
         if progress is not None:
@@ -195,8 +196,6 @@ def run(
             or not 0 < timeout <= 3600
         ):
             raise FreezeError("timeout must be between 0 and 3600 seconds")
-        live_ui_state.claim_ui()
-        claimed = True
         safe_transport()
         guard()
         initial = names()
@@ -301,7 +300,4 @@ def run(
         if entry is not None and entry["status"] == "error":
             entry.update(reason=str(exc), seconds=round(clock() - start, 2))
             report(entry)
-    finally:
-        if claimed:
-            live_ui_state.release_ui()
     return result
