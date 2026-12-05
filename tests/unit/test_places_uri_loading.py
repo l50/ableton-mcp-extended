@@ -710,6 +710,169 @@ class TestPlacesAndRootsUriLoading:
             "Live put it on a new track rather than the requested track 1."
         )
 
+    def test_clip_file_placed_in_another_empty_or_new_scene_slot_is_reported(self):
+        keys = make_midi_track("Keys")
+        existing = ClipStub("Verse Chords", is_audio=False)
+        keys.clip_slots[0].clip = existing
+        script, browser, _ = make_wired_script([keys])
+        script._song.view.highlighted_clip_slot = keys.clip_slots[2]
+        browser.load_item.side_effect = lambda _item: setattr(
+            keys.clip_slots[1], "clip", ClipStub("Riff", is_audio=False)
+        )
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply == "Loaded 'Riff.mid' on track 1 ('Keys') as clip 'Riff' in slot 2."
+        assert keys.clip_slots[0].clip is existing
+        assert not keys.clip_slots[2].has_clip
+
+        keys2 = make_midi_track("Pad")
+        keys2.clip_slots[0].clip = ClipStub("Intro", is_audio=False)
+        script2, browser2, _ = make_wired_script([keys2])
+        script2._song.view.highlighted_clip_slot = keys2.clip_slots[1]
+        browser2.load_item.side_effect = lambda _item: keys2.clip_slots.append(
+            ClipSlotStub(ClipStub("Groove", is_audio=False))
+        )
+        conn2 = wire_mcp_to_script(script2)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn2):
+            reply2 = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Groove.alc")
+
+        assert reply2 == "Loaded 'Groove.alc' on track 1 ('Pad') as clip 'Groove' in slot 5."
+
+    def test_audio_clip_placed_in_another_empty_slot_reads_file_path_from_placed_slot(self):
+        guitar = make_audio_track("Guitar", filled_slots=(0,))
+        script, browser, _ = make_wired_script([guitar])
+        script._song.view.highlighted_clip_slot = guitar.clip_slots[2]
+        browser.load_item.side_effect = lambda _item: setattr(
+            guitar.clip_slots[1], "clip", ClipStub("Chill Riff", "/synthetic/Chill Riff.wav")
+        )
+
+        result = script._load_browser_item(
+            0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+        )
+
+        assert result["clip_slot"] == 1
+        assert result["clip_name"] == "Chill Riff"
+        assert result["file_path"] == "/synthetic/Chill Riff.wav"
+        assert not guitar.clip_slots[2].has_clip
+
+    def test_live_clip_renaming_target_track_reports_post_load_track_name(self):
+        midi_track = make_midi_track("1-MIDI")
+        script, browser, _ = make_wired_script([midi_track])
+
+        def load_and_rename(_item):
+            midi_track.clip_slots[0].clip = ClipStub("Groove", is_audio=False)
+            midi_track.name = "Groove"
+
+        browser.load_item.side_effect = load_and_rename
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Groove.alc")
+
+        assert reply == "Loaded 'Groove.alc' on track 1 ('Groove') as clip 'Groove' in slot 1."
+
+    def test_invalidated_track_handle_after_load_falls_back_to_preload_name(self):
+        class InvalidatingTrack(Track):
+            def __init__(self, name: str):
+                super().__init__(name)
+                self._invalidated = False
+                self._name = name
+                self.has_midi_input = False
+                self.has_audio_input = True
+                self._slots = [ClipSlotStub() for _ in range(4)]
+
+            @property
+            def name(self):
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TTrackPyHandle is no longer valid"
+                    )
+                return self._name
+
+            @name.setter
+            def name(self, value):
+                self._name = value
+
+            @property
+            def clip_slots(self):
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TTrackPyHandle is no longer valid"
+                    )
+                return self._slots
+
+            @clip_slots.setter
+            def clip_slots(self, value):
+                self._slots = value
+
+            @property
+            def arrangement_clips(self):
+                if self._invalidated:
+                    raise RuntimeError(
+                        "Boost.Python.ArgumentError: TTrackPyHandle is no longer valid"
+                    )
+                return []
+
+            @arrangement_clips.setter
+            def arrangement_clips(self, _value):
+                pass
+
+        audio = InvalidatingTrack("Guitar")
+        script, browser, _ = make_wired_script([audio])
+
+        def load_and_invalidate(_item):
+            audio._slots[0].clip = ClipStub("Chill Riff", "/synthetic/Chill Riff.wav")
+            audio._invalidated = True
+
+        browser.load_item.side_effect = load_and_invalidate
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(
+                CTX, 1, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+            )
+
+        assert reply == (
+            "Loaded 'Chill Riff.wav' on track 1 ('Guitar') as clip 'Chill Riff' in slot 1."
+        )
+
+        audio2 = InvalidatingTrack("Vocal")
+        script2, browser2, _ = make_wired_script([audio2])
+
+        def invalidate_and_spawn(_item):
+            audio2._invalidated = True
+            new_track = make_midi_track("Groove")
+            new_track.clip_slots[0].clip = ClipStub("Groove", is_audio=False)
+            script2._song.tracks.append(new_track)
+
+        browser2.load_item.side_effect = invalidate_and_spawn
+        conn2 = wire_mcp_to_script(script2)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn2):
+            reply2 = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Groove.alc")
+
+        assert reply2 == (
+            "Loaded 'Groove.alc' onto new track 2 ('Groove') as clip 'Groove' in slot 1. "
+            "Live put it on a new track rather than the requested track 1."
+        )
+
+        audio3 = InvalidatingTrack("Bass")
+        script3, browser3, _ = make_wired_script([audio3])
+        browser3.load_item.side_effect = lambda _item: setattr(audio3, "_invalidated", True)
+
+        with pytest.raises(
+            RuntimeError,
+            match="Nothing was loaded: Live did not place audio file 'Chill Riff.wav' into clip slot 1 "
+            "on track 'Bass' or on a new track",
+        ):
+            script3._load_browser_item(
+                0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav"
+            )
+
     def test_clip_file_that_changes_nothing_reports_nothing_loaded(self):
         track = make_midi_track("Keys")
         script, browser, _ = make_wired_script([track])

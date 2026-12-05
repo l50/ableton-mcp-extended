@@ -2248,40 +2248,71 @@ class AbletonMCP(ControlSurface):
             return []
         return list(getattr(track, "arrangement_clips", None) or [])
 
+    def _candidate_clip_slots(self, track, slot_index, slot, before_filled_slots):
+        """Yield the highlighted slot first, then any other slot not filled before loading."""
+        yield slot_index, slot
+        try:
+            clip_slots = getattr(track, "clip_slots", None) or []
+        except Exception:
+            return
+        for i, candidate in enumerate(clip_slots):
+            if i not in before_filled_slots and (i != slot_index or candidate is not slot):
+                yield i, candidate
+
     def _new_clip_fields(self, track, before_arrangement, item_name, slots=None):
         """Name and location of a clip on *track* that is in *slots* or new to its Arrangement."""
         if slots is None:
             slots = enumerate(getattr(track, "clip_slots", None) or [])
         for slot_index, slot in slots:
             if getattr(slot, "has_clip", False):
-                return {
-                    "clip_name": getattr(slot.clip, "name", None) or item_name,
+                clip = getattr(slot, "clip", None)
+                fields = {
+                    "clip_name": getattr(clip, "name", None) or item_name,
                     "clip_slot": slot_index,
                 }
-        for clip in self._track_arrangement_clips(track):
+                if getattr(clip, "is_audio_clip", False):
+                    fields["file_path"] = getattr(clip, "file_path", None)
+                return fields
+        try:
+            arrangement_clips = self._track_arrangement_clips(track)
+        except Exception:
+            arrangement_clips = []
+        for clip in arrangement_clips:
             if not any(clip is old or clip == old for old in before_arrangement):
-                return {
+                fields = {
                     "clip_name": getattr(clip, "name", None) or item_name,
                     "arrangement_start": getattr(clip, "start_time", 0.0),
                     "signature_numerator": getattr(self._song, "signature_numerator", 4),
                     "signature_denominator": getattr(self._song, "signature_denominator", 4),
                 }
+                if getattr(clip, "is_audio_clip", False):
+                    fields["file_path"] = getattr(clip, "file_path", None)
+                return fields
         return None
 
     def _load_clip_file(self, app, track, track_index, item, item_uri, label):
         """Load a clip file with an empty Session slot on *track* highlighted.
 
-        Live puts the clip in that slot (never over an existing clip), in the
-        track's Arrangement, or on a new track; the result says which.
+        Live puts the clip in that slot (never over an existing clip), in
+        another empty slot or the track's Arrangement, or on a new track; the
+        result says which.
         """
         item_name = getattr(item, "name", "") or ""
-        track_name = track.name
+        before_track_name = track.name
         slot_index, slot = self._pick_empty_clip_slot(track, label, item_name)
         before_tracks = list(self._song.tracks)
+        before_filled_slots = set(
+            i for i, s in enumerate(getattr(track, "clip_slots", None) or [])
+            if getattr(s, "has_clip", False)
+        )
         before_arrangement = self._track_arrangement_clips(track)
         self._song.view.selected_track = track
         self._song.view.highlighted_clip_slot = slot
         self._load_with_session_view(app, item)
+        try:
+            track_name = track.name
+        except Exception:
+            track_name = before_track_name
         result = {
             "loaded": True,
             "created": "clip",
@@ -2292,10 +2323,13 @@ class AbletonMCP(ControlSurface):
         }
         if label == self._CLIP_FILE_LABELS["audio"]:
             result["is_audio_file"] = True
-        placed = self._new_clip_fields(track, before_arrangement, item_name, [(slot_index, slot)])
+        placed = self._new_clip_fields(
+            track,
+            before_arrangement,
+            item_name,
+            self._candidate_clip_slots(track, slot_index, slot, before_filled_slots),
+        )
         if placed:
-            if "clip_slot" in placed and getattr(slot.clip, "is_audio_clip", False):
-                placed["file_path"] = getattr(slot.clip, "file_path", None)
             result.update(placed)
             return result
         added = self._new_track_indices(before_tracks)
