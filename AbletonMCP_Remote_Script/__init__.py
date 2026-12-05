@@ -2299,10 +2299,9 @@ class AbletonMCP(ControlSurface):
     def _load_browser_item(self, track_index, item_uri):
         """Load a browser item onto a track by its URI.
 
-        Audio files (on audio tracks), MIDI files (.mid/.midi, on MIDI tracks) and
-        Live Clips (.alc, on audio or MIDI tracks) go into an empty Session clip
-        slot, never over an existing clip, and are reported as created clips only
-        after the slot holds one. Audio files on MIDI tracks load as Simpler.
+        Audio files on audio tracks go into an empty Session clip slot; audio
+        files on MIDI tracks load as Simpler. MIDI files and Live Clips are
+        refused because Live cannot reliably target the requested clip slot.
         """
         try:
             if track_index < 0 or track_index >= len(self._song.tracks):
@@ -2335,6 +2334,11 @@ class AbletonMCP(ControlSurface):
                 )
 
             kind = self._clip_file_kind(item)
+            if kind in ("midi", "live_clip"):
+                raise ValueError(
+                    "Cannot load '{0}': Live's browser API cannot reliably place MIDI files "
+                    "or Live Clips in the requested Session clip slot".format(item_name)
+                )
             if kind is not None:
                 label, needs = self._CLIP_FILE_KINDS[kind]
                 is_group = bool(getattr(track, "is_foldable", False))
@@ -4921,9 +4925,8 @@ class AbletonMCP(ControlSurface):
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
                 'all' also lists each user-added Places folder with path "Places/<name>",
                 or "Places/<name> (k)" when several folders share a name. Any loadable
-                item (instrument, effect, preset, rack, plug-in, audio file, or .mid/.alc
-                clip file) listed under built-in categories, User Library, Current
-                Project, Packs or Places loads by its listed uri via load_instrument_or_effect. Tracks inside
+                item (instrument, effect, preset, rack, plug-in, or audio file) listed under built-in categories, User Library, Current
+                Project, Packs or Places loads by its listed uri via load_instrument_or_effect. MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Tracks inside
                 another Live Set (.als) are listed and imported with list_set_tracks
                 and load_set_track. load_device_from_path walks a folder-name path
                 ("My Samples/My Rack.adg", checking User Library first and the first
@@ -5061,9 +5064,8 @@ class AbletonMCP(ControlSurface):
                  for a folder added to Live's Places ("Places/<name> (k)" when
                  several folders share a name). A bare Places folder name also
                  works when it doesn't clash with a browser category. Any loadable
-                 item returned here (device, preset, rack, plug-in, audio file, or
-                 .mid/.alc clip file) with a uri loads onto a track via
-                 load_instrument_or_effect, across built-in
+                 item returned here (device, preset, rack, plug-in, or audio file) with a uri loads onto a track via
+                 load_instrument_or_effect; MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Across built-in
                  categories, User Library, Current Project, Packs and Places (including
                  numbered "Places/<name> (k)" folders). Tracks inside a .als Live Set
                  list and import via list_set_tracks and load_set_track.
