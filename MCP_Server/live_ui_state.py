@@ -346,13 +346,15 @@ def _bool_or_none(value: Any) -> bool | None:
 def read_ui_state(
     driver: Any = None,
     armed_reader: Callable[[], list[dict[str, Any]]] | None = None,
+    selected_track_reader: Callable[[], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Read Live's UI state. ``ok`` is false only when accessibility itself failed.
 
-    armed_reader returns Live's armed tracks (from the Remote Script socket);
-    when it is missing or fails, ``armed_tracks`` is None and
-    ``armed_tracks_error`` says why. The result always carries
-    ``safe_to_drive`` and ``unsafe_reasons`` (see ``unsafe_reasons``).
+    armed_reader returns Live's armed tracks and selected_track_reader returns
+    Live's selected track (both from the Remote Script socket); when a reader is
+    missing or fails, its field is None and ``<field>_error`` says why. The
+    result always carries ``safe_to_drive`` and ``unsafe_reasons`` (see
+    ``unsafe_reasons``).
     """
     driver = driver or _default_driver()
     raw = driver.call("ui_state")
@@ -364,6 +366,8 @@ def read_ui_state(
         state.update(_empty_state(f"accessibility did not answer: {error}"))
         state["armed_tracks"] = None
         state["armed_tracks_error"] = "Live's UI could not be read"
+        state["selected_track"] = None
+        state["selected_track_error"] = "Live's UI could not be read"
         return _finish(state)
     state: dict[str, Any] = {"ok": True, "running": bool(raw.get("running"))}
     unreadable: list[str] = list(raw.get("unreadable") or [])
@@ -372,6 +376,8 @@ def read_ui_state(
         state.update(_empty_state("Live is not running"))
         state["armed_tracks"] = None
         state["armed_tracks_error"] = "Live is not running"
+        state["selected_track"] = None
+        state["selected_track_error"] = "Live is not running"
         return _finish(state)
 
     state["frontmost"] = bool(raw.get("frontmost"))
@@ -434,6 +440,16 @@ def read_ui_state(
             state["armed_tracks"] = list(armed_reader())
         except Exception as e:
             state["armed_tracks_error"] = f"could not ask Live for its armed tracks: {e}"
+
+    state["selected_track"] = None
+    if selected_track_reader is None:
+        state["selected_track_error"] = "no connection to Live's Remote Script was given"
+    else:
+        try:
+            selected = selected_track_reader()
+            state["selected_track"] = dict(selected) if isinstance(selected, dict) else None
+        except Exception as e:
+            state["selected_track_error"] = f"could not ask Live for its selected track: {e}"
     return _finish(state)
 
 

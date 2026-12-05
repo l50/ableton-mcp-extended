@@ -1,4 +1,4 @@
-"""Track tools: info, creation, naming, mixer volume/panning and deletion."""
+"""Track tools: info, creation, naming, selection, mixer volume/panning and deletion."""
 
 import json
 
@@ -7,6 +7,7 @@ from mcp.server.fastmcp import Context
 from MCP_Server import connection
 from MCP_Server.conversions import to_zero_based
 from MCP_Server.tools.base import ableton_tool
+from MCP_Server.tools.recording import one_based_track_indices
 
 # Live's fader taper, measured from Live 12's own readout: (normalized volume, dB).
 # Above 0.4 the taper is linear at 40 dB per unit; below it curves down to -inf.
@@ -115,6 +116,32 @@ def set_track_name(ctx: Context, track_index: int, name: str) -> str:
     ti = to_zero_based(track_index, "track_index")
     result = ableton.send_command("set_track_name", {"track_index": ti, "name": name})
     return f"Renamed track to: {result.get('name', name)}"
+
+
+@ableton_tool("selecting track")
+def select_track(ctx: Context, track_index: int) -> str:
+    """Select a track in Ableton Live and read the selection back.
+
+    Sets ``song.view.selected_track`` directly, with no undo step and no change
+    to any track's device chain. Refuses an out-of-range index without changing
+    the current selection.
+
+    Parameters:
+    - track_index: Track number (1-based, groups included).
+
+    Returns JSON: {ok, selected_track: {index, name}} with the 1-based track
+    index read back from Live.
+    """
+    if isinstance(track_index, bool) or not isinstance(track_index, int):
+        raise ValueError(f"track_index must be a 1-based integer, got {track_index!r}")
+    ti = to_zero_based(track_index, "track_index")
+    ableton = connection.get_ableton_connection()
+    result = ableton.send_command("select_track", {"track_index": ti})
+    selected = result.get("selected_track") if isinstance(result, dict) else None
+    track = one_based_track_indices(selected) if isinstance(selected, dict) else None
+    if not isinstance(track, dict) or track.get("index") != track_index:
+        raise RuntimeError(f"Live did not confirm track {track_index} as selected (got {track!r})")
+    return json.dumps({"ok": True, "selected_track": track})
 
 
 @ableton_tool("getting track volume")

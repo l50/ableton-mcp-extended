@@ -25,6 +25,15 @@ def armed_tracks_reader() -> list[dict[str, Any]]:
     return one_based_track_indices(status.get("armed_tracks") or [])
 
 
+def selected_track_reader() -> dict[str, Any] | None:
+    """Live's selected track from the Remote Script, with a 1-based track index."""
+    reply = connection.get_ableton_connection().send_command("get_selected_track")
+    selected = reply.get("selected_track") if isinstance(reply, dict) else None
+    if not isinstance(selected, dict):
+        return None
+    return one_based_track_indices(selected)
+
+
 def _failure(message: str, **extra: Any) -> str:
     return json.dumps({"ok": False, "error": message, **extra})
 
@@ -34,10 +43,10 @@ def get_ui_state(ctx: Context) -> str:
     """Read what Live's UI is doing right now, without changing anything.
 
     macOS only. Reads Live through accessibility (the app running this server
-    needs Accessibility permission), plus the armed tracks from Live itself.
-    Use it before driving Live's UI: every UI-driving tool calls the same check
-    (live_ui_state.require_safe_to_drive) and refuses when it says the UI is
-    unsafe.
+    needs Accessibility permission), plus the armed tracks and selected track
+    from Live itself. Use it before driving Live's UI: every UI-driving tool
+    calls the same check (live_ui_state.require_safe_to_drive) and refuses when
+    it says the UI is unsafe.
 
     Returns JSON: {ok, running, frontmost, set: {window_title, path},
     key_map_mode, midi_map_mode, computer_midi_keyboard, crash_report_panel,
@@ -48,7 +57,11 @@ def get_ui_state(ctx: Context) -> str:
     recording, arrangement_record, session_record, overdub, loop, punch_in,
     punch_out}, time_selection: {present, commands_enabled?, reason?}, items_selected,
     armed_tracks (null with armed_tracks_error when Live's Remote Script
-    cannot be reached), unreadable, safe_to_drive, unsafe_reasons}.
+    cannot be reached), selected_track ({index, name} with a 1-based index for
+    a session track, {return_track, name} for a return track, {master: true,
+    name} for the Main/Master track, or null with selected_track_error when
+    Live's Remote Script cannot be reached), unreadable, safe_to_drive,
+    unsafe_reasons}.
 
     A value is null, never a guess, when accessibility cannot tell: for
     example time_selection.present is null while a view other than the
@@ -60,7 +73,10 @@ def get_ui_state(ctx: Context) -> str:
     it does not make the UI unsafe.
     """
     try:
-        state = live_ui_state.read_ui_state(armed_reader=armed_tracks_reader)
+        state = live_ui_state.read_ui_state(
+            armed_reader=armed_tracks_reader,
+            selected_track_reader=selected_track_reader,
+        )
     except Exception as e:
         logger.error("Error reading Live's UI state: %s", e)
         return _failure(f"Error reading Live's UI state: {e}")

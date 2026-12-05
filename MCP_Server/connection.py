@@ -65,6 +65,7 @@ MODIFYING_COMMANDS = (
     "delete_device",
     "navigate_preset",
     "delete_track",
+    "select_track",
     "set_track_volume",
     "set_track_panning",
     "set_track_mute",
