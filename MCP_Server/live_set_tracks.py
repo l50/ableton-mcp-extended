@@ -865,12 +865,13 @@ def list_set_tracks_via_ui(
             "tracks": [{"index": idx + 1, "name": name} for idx, name in enumerate(track_names)],
         }
     finally:
-        driver.call(
-            "st_cleanup",
-            disclosed=disclosed,
-            hide_browser=hide_browser,
-            restore_focus_menu=restore_focus_menu,
-        )
+        with contextlib.suppress(Exception):
+            driver.call(
+                "st_cleanup",
+                disclosed=disclosed,
+                hide_browser=hide_browser,
+                restore_focus_menu=restore_focus_menu,
+            )
 
 
 def load_set_track_via_ui(
@@ -964,6 +965,16 @@ def load_set_track_via_ui(
         if imported_total < 1 or insert_index >= len(tracks_after):
             raise SetTracksError(
                 f"Pasted '{matched_name}' from '{als_name}', but no new track appeared in the Set"
+            )
+        names_before = [row.get("name") for row in tracks_before]
+        names_after = [row.get("name") for row in tracks_after]
+        if (
+            names_after[:insert_index] != names_before[:insert_index]
+            or names_after[insert_index + imported_total :] != names_before[insert_index:]
+        ):
+            raise SetTracksError(
+                f"Pasted '{matched_name}' from '{als_name}', but the new track did not land at "
+                f"track {insert_index + 1}; check the Set before retrying"
             )
 
         track_info = live.send_command(

@@ -274,13 +274,13 @@ class TestPlacesAndRootsUriLoading:
                 tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Presets")
             )
             preset_uri = presets_listing["items"][0]["uri"]
-            preset_reply = tools.browser.load_browser_item(CTX, 1, preset_uri)
+            preset_reply = tools.browser.load_instrument_or_effect(CTX, 1, preset_uri)
 
             riffs_listing = json.loads(
                 tools.browser.get_browser_items_at_path(CTX, "Places/Northwind Vault/Riffs")
             )
             wav_uri = next(i["uri"] for i in riffs_listing["items"] if i["name"] == "Chill Riff.wav")
-            wav_reply = tools.browser.load_browser_item(CTX, 2, wav_uri)
+            wav_reply = tools.browser.load_instrument_or_effect(CTX, 2, wav_uri)
 
         assert preset_reply == (
             "Loaded 'Amber Lead.adv' on track 1 ('Lead Track') as device 'Amber Lead' (device 1)."
@@ -373,11 +373,11 @@ class TestPlacesAndRootsUriLoading:
     @pytest.mark.parametrize(
         "browse_path,track_idx,expected_substring",
         [
-            ("User Library/Presets", 1, "New devices: Velvet Pad"),
+            ("User Library/Presets", 1, "as device 'Velvet Pad' (device 1)"),
             ("User Library/Samples", 2, "as clip 'Room Clap' in slot 1"),
             ("Current Project/Samples", 2, "as clip 'Recorded Take' in slot 2"),
-            ("Packs/Core Library", 1, "New devices: Studio Rack"),
-            ("Places/Sketches (2)", 1, "New devices: Idea Two"),
+            ("Packs/Core Library", 1, "as device 'Studio Rack' (device 1)"),
+            ("Places/Sketches (2)", 1, "as device 'Idea Two' (device 1)"),
             ("samples", 2, "as clip 'Library Snare' in slot 3"),
         ],
     )
@@ -416,8 +416,7 @@ class TestPlacesAndRootsUriLoading:
         browser.load_item.assert_not_called()
 
         with patch.object(connection, "get_ableton_connection", return_value=conn):
-            assert tools.browser.load_browser_item(CTX, 1, "   ") == "Error: uri is required."
-            err = tools.browser.load_browser_item(CTX, 1, "places:missing")
+            err = tools.browser.load_instrument_or_effect(CTX, 1, "places:missing")
             assert "Browser item with URI 'places:missing' not found" in err
 
     def test_refuses_als_folder_and_unloadable_items_before_load_item(self):
@@ -487,42 +486,88 @@ class TestPlacesAndRootsUriLoading:
         with pytest.raises(RuntimeError, match="Live could not place audio file"):
             script2._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
 
-    def test_load_browser_item_tool_formatting_variants(self):
-        with patch.object(
-            connection,
-            "get_ableton_connection",
-            return_value=MagicMock(send_command=MagicMock(return_value={"loaded": False})),
-        ):
-            assert (
-                tools.browser.load_browser_item(CTX, 1, "u:1")
-                == "Failed to load browser item with URI 'u:1'"
-            )
-
-        with patch.object(
-            connection,
-            "get_ableton_connection",
-            return_value=MagicMock(
-                send_command=MagicMock(
-                    return_value={"loaded": True, "item_name": "Rack.adg", "track_name": "Keys", "new_devices": ["A", "B"]}
-                )
+    @pytest.mark.parametrize(
+        "uri,reply,expected",
+        [
+            ("u:1", {"loaded": False}, "Failed to load instrument with URI 'u:1'"),
+            (
+                "query:UserLibrary#Presets:Rack.adg",
+                {
+                    "loaded": True,
+                    "created": "device",
+                    "item_name": "Rack.adg",
+                    "track_name": "Keys",
+                    "device_name": "Rack",
+                    "device_index": 1,
+                    "new_devices": ["Rack"],
+                },
+                "Loaded 'Rack.adg' on track 1 ('Keys') as device 'Rack' (device 2).",
             ),
-        ):
-            assert (
-                tools.browser.load_browser_item(CTX, 1, "u:2")
-                == "Loaded 'Rack.adg' on track 1 ('Keys'). New devices: A, B"
-            )
-
+            (
+                "query:Synths#Rack",
+                {
+                    "loaded": True,
+                    "created": "device",
+                    "item_name": "Rack",
+                    "track_name": "Keys",
+                    "device_name": "Rack",
+                    "device_index": 1,
+                    "new_devices": ["Rack"],
+                },
+                "Loaded instrument with URI 'query:Synths#Rack' on track 1. New devices: Rack",
+            ),
+            (
+                "query:Samples#Snare.wav",
+                {
+                    "loaded": True,
+                    "is_audio_file": True,
+                    "created": "clip",
+                    "item_name": "Snare.wav",
+                    "track_name": "Audio",
+                    "clip_name": "Snare",
+                    "clip_slot": 2,
+                },
+                "Loaded 'Snare.wav' on track 1 ('Audio') as clip 'Snare' in slot 3.",
+            ),
+        ],
+    )
+    def test_load_instrument_or_effect_reply_formatting(self, uri, reply, expected):
         with patch.object(
             connection,
             "get_ableton_connection",
-            return_value=MagicMock(
-                send_command=MagicMock(return_value={"loaded": True, "item_name": "Bare"})
-            ),
+            return_value=MagicMock(send_command=MagicMock(return_value=reply)),
         ):
-            assert (
-                tools.browser.load_browser_item(CTX, 1, "u:3")
-                == "Loaded 'Bare' with URI 'u:3' on track 1."
-            )
+            assert tools.browser.load_instrument_or_effect(CTX, 1, uri) == expected
+
+    def test_places_uris_search_places_before_builtin_categories(self):
+        visited: list[str] = []
+
+        class RecordingRoot(Item):
+            @property
+            def children(self):
+                visited.append(self.name)
+                return self._children
+
+            @children.setter
+            def children(self, value):
+                self._children = value
+
+        script, browser, _ = make_wired_script([make_midi_track("Keys")])
+        for attr in ("instruments", "audio_effects", "drums", "user_library"):
+            orig = getattr(browser, attr)
+            setattr(browser, attr, RecordingRoot(orig.name, orig.children, uri=orig.uri))
+
+        for uri in (
+            "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav",
+            "query:CurrentProject#Samples:Recorded%20Take.wav",
+        ):
+            assert script._find_browser_item_by_uri(browser, uri).uri == uri
+        assert not {"Instruments", "Audio Effects", "Drums"} & set(visited)
+
+        visited.clear()
+        found = script._find_browser_item_by_uri(browser, "query:Synths#Operator")
+        assert found.name == "Operator"
+        assert set(visited) == {"Instruments"}
 
     def test_screen_access_guard_stays_active_in_unit_tests(self):
         with pytest.raises(ScreenAccessBlocked):

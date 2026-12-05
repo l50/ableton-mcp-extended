@@ -137,7 +137,10 @@ class TestRemoteScriptSetTracksApiMode:
             imported = Track(item.name, [Device("Operator", "Operator", "Operator", device_type=1)])
             imported.arrangement_clips = [ArrClipStub("Main Riff", 16.0, 20.0)]
             imported.clip_slots = [SessionSlotStub("Session Idea")]
-            script._song.tracks.append(imported)
+            selected = script._song.view.selected_track
+            tracks = script._song.tracks
+            at = tracks.index(selected) + 1 if selected in tracks else len(tracks)
+            tracks.insert(at, imported)
 
         browser.load_item = MagicMock(side_effect=on_load)
         script.application.return_value = types.SimpleNamespace(browser=browser)
@@ -176,7 +179,7 @@ class TestRemoteScriptSetTracksApiMode:
         res2 = script._get_set_tracks("Current Project/BrokenIter.als")
         assert res2["needs_ui"] is True
 
-    @pytest.mark.parametrize("position", [None, 1, 2])
+    @pytest.mark.parametrize("position", [None, 2])
     def test_loads_track_via_api_with_devices_and_bar_positions(self, position):
         script, _ = self._setup(with_api_children=True)
         script._song.tracks.append(Track("Empty 2"))
@@ -211,6 +214,7 @@ class TestRemoteScriptSetTracksApiMode:
         }
         assert loaded["ok"] is True
         assert loaded["via"] == "api"
+        assert loaded["track_index"] == (3 if position is None else position)
         assert loaded["track_name"] == "Riff Idea"
         assert loaded["devices"] == ["Operator"]
         assert loaded["arrangement_clips"] == [
@@ -381,6 +385,24 @@ class TestRemoteScriptSetTracksApiMode:
         script, _ = self._setup(with_api_children=False)
         with pytest.raises(error_cls, match=match):
             script._get_set_tracks(als_path)
+
+    def test_api_import_at_first_position_defers_to_ui_without_loading(self):
+        script, browser = self._setup(with_api_children=True)
+        res = script._load_set_track(
+            {"als_path": "Current Project/Draft.als", "track_name": "Riff Idea", "insert_index": 0}
+        )
+        assert res["needs_ui"] is True and res["loaded"] is False
+        browser.load_item.assert_not_called()
+        assert [t.name for t in script._song.tracks] == ["Empty 1"]
+
+    def test_api_import_landing_off_requested_position_is_an_error(self):
+        script, browser = self._setup(with_api_children=True)
+        script._song.tracks.extend([Track("Empty 2"), Track("Empty 3")])
+        browser.load_item.side_effect = lambda item: script._song.tracks.append(Track(item.name))
+        with pytest.raises(RuntimeError, match="at track 4, not the requested track 2"):
+            script._load_set_track(
+                {"als_path": "Current Project/Draft.als", "track_name": "Riff Idea", "insert_index": 1}
+            )
 
     def test_load_set_track_validation_and_matching_errors(self):
         script, browser = self._setup(with_api_children=True)
@@ -680,6 +702,43 @@ class TestBrowserUiFallback:
         assert res["session_clips"] == [{"slot": 1, "name": "Loop A"}]
         assert [t["name"] for t in live.tracks] == expected_order
         assert not any(t["name"].startswith(live_set_tracks.SENTINEL_PREFIX) for t in live.tracks)
+
+    def test_load_set_track_via_ui_rejects_paste_that_lands_elsewhere(self):
+        live = FakeLiveForSetImport(["Intro", "Drums"])
+
+        def paste_at_end(cmd: dict[str, Any]) -> None:
+            live.tracks.append({"name": cmd["track_name"], "devices": [], "arr_clips": [], "session_clips": []})
+
+        driver = FakeBrowserUIDriver(["Scratch Chill Riff"], on_paste=paste_at_end)
+        with pytest.raises(live_set_tracks.SetTracksError, match="did not land at track 1"):
+            live_set_tracks.load_set_track_via_ui(
+                self.ALS_INFO,
+                "Scratch Chill Riff",
+                position=1,
+                live=live,
+                driver=driver,
+                armed_reader=lambda: [],
+                sleep=lambda _s: None,
+            )
+        assert [t["name"] for t in live.tracks] == ["Intro", "Drums", "Scratch Chill Riff"]
+        assert driver.ops[-1]["op"] == "st_cleanup"
+
+    def test_list_set_tracks_via_ui_keeps_result_and_error_when_cleanup_fails(self):
+        class CleanupFails(FakeBrowserUIDriver):
+            def call(self, op: str, **params: Any) -> dict[str, Any]:
+                if op == "st_cleanup":
+                    raise TimeoutError("osascript timed out")
+                return super().call(op, **params)
+
+        res = live_set_tracks.list_set_tracks_via_ui(
+            self.ALS_INFO, driver=CleanupFails(["Scratch Chill Riff"]), armed_reader=lambda: []
+        )
+        assert res["tracks"] == [{"index": 1, "name": "Scratch Chill Riff"}]
+
+        with pytest.raises(live_set_tracks.SetTracksError, match="cannot expand"):
+            live_set_tracks.list_set_tracks_via_ui(
+                self.ALS_INFO, driver=CleanupFails(expand_error="cannot expand"), armed_reader=lambda: []
+            )
 
     def test_mcp_tools_wire_into_ui_fallback_and_validate_inputs(self):
         live = FakeLiveForSetImport(["1-MIDI"])

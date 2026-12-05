@@ -2388,6 +2388,8 @@ class AbletonMCP(ControlSurface):
     }
     # How many sibling names an error lists.
     _BROWSER_LISTING_LIMIT = 10
+    # query: URI prefixes Live uses for items under Places roots rather than built-in categories.
+    _PLACES_QUERY_URI_PREFIXES = ("query:UserLibrary", "query:CurrentProject", "query:LivePacks")
 
     def _without_device_extension(self, name):
         """A browser name, lower-cased, without a device file extension."""
@@ -2629,31 +2631,33 @@ class AbletonMCP(ControlSurface):
             return True
         return any(attr in names for attr in self._BROWSER_ROOT_NAMES.values())
 
-    def _browser_uri_roots(self, browser):
-        """Browser roots searched for a URI: built-in categories, Places roots, Places folders, and other categories."""
-        roots = []
+    def _browser_uri_roots(self, browser, uri):
+        """Browser roots searched for a URI; Places roots and folders come first unless it names a built-in category."""
+        builtin = []
+        places = []
+        others = []
         seen_ids = set()
 
-        def add(item):
+        def add(group, item):
             if item is not None and id(item) not in seen_ids:
                 seen_ids.add(id(item))
-                roots.append(item)
+                group.append(item)
 
         for attr in self._BUILTIN_BROWSER_CATEGORIES:
             try:
-                add(getattr(browser, attr, None))
+                add(builtin, getattr(browser, attr, None))
             except Exception as e:
                 self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
 
         for root_name in ("user library", "current project"):
             item, _ = self._resolve_places_root_attr(browser, root_name)
-            add(item)
+            add(places, item)
 
         for folder, _ in self._browser_user_folders(browser):
-            add(folder)
+            add(places, folder)
 
         packs_item, _ = self._resolve_places_root_attr(browser, "packs")
-        add(packs_item)
+        add(places, packs_item)
 
         skip = (
             set(self._BUILTIN_BROWSER_CATEGORIES)
@@ -2669,9 +2673,12 @@ class AbletonMCP(ControlSurface):
             if candidate is not None and not callable(candidate) and (
                 hasattr(candidate, "children") or hasattr(candidate, "uri")
             ):
-                add(candidate)
+                add(others, candidate)
 
-        return roots
+        uri_text = str(uri or "")
+        if uri_text.startswith("query:") and not uri_text.startswith(self._PLACES_QUERY_URI_PREFIXES):
+            return builtin + places + others
+        return places + builtin + others
 
     def _find_browser_item_by_uri(self, browser_or_item, uri, max_depth=10, current_depth=0):
         """Find a browser item by its URI across categories, Places roots and Places folders."""
@@ -2686,7 +2693,7 @@ class AbletonMCP(ControlSurface):
                 return None
 
             if is_root_browser:
-                for category in self._browser_uri_roots(browser_or_item):
+                for category in self._browser_uri_roots(browser_or_item, uri):
                     item = self._find_browser_item_by_uri(category, uri, max_depth, current_depth + 1)
                     if item:
                         return item
@@ -2960,7 +2967,7 @@ class AbletonMCP(ControlSurface):
 
             als_item, browser_target = self._resolve_set_als(browser, als_path)
             track_items = self._als_track_items(als_item)
-            if not track_items:
+            if not track_items or (insert_index == 0 and track_count > 0):
                 return {
                     "loaded": False,
                     "needs_ui": True,
@@ -2981,10 +2988,8 @@ class AbletonMCP(ControlSurface):
             if before_tracks:
                 if insert_index is None:
                     self._song.view.selected_track = before_tracks[-1]
-                elif insert_index > 0:
-                    self._song.view.selected_track = before_tracks[insert_index - 1]
                 else:
-                    self._song.view.selected_track = before_tracks[0]
+                    self._song.view.selected_track = before_tracks[insert_index - 1]
 
             browser.load_item(target_item)
 
@@ -3000,6 +3005,12 @@ class AbletonMCP(ControlSurface):
                     )
                 )
             imported_idx = added_indices[0]
+            if insert_index is not None and imported_idx != insert_index:
+                raise RuntimeError(
+                    "Live imported '{0}' from '{1}' at track {2}, not the requested track {3}".format(
+                        target_item.name, als_item.name, imported_idx + 1, insert_index + 1
+                    )
+                )
             summary = self._imported_track_summary(after_tracks[imported_idx], imported_idx)
             summary.update({
                 "loaded": True,
@@ -4874,7 +4885,7 @@ class AbletonMCP(ControlSurface):
                 or "Places/<name> (k)" when several folders share a name. Any loadable
                 item (instrument, effect, preset, rack, plug-in or audio file) listed
                 under built-in categories, User Library, Current Project, Packs or
-                Places loads by its listed uri via load_browser_item. Tracks inside
+                Places loads by its listed uri via load_instrument_or_effect. Tracks inside
                 another Live Set (.als) are listed and imported with list_set_tracks
                 and load_set_track. load_device_from_path walks a folder-name path
                 ("My Samples/My Rack.adg", checking User Library first and the first
@@ -5013,7 +5024,7 @@ class AbletonMCP(ControlSurface):
                  several folders share a name). A bare Places folder name also
                  works when it doesn't clash with a browser category. Any loadable
                  item returned here (device, preset, rack, plug-in or audio file)
-                 with a uri loads onto a track via load_browser_item, across built-in
+                 with a uri loads onto a track via load_instrument_or_effect, across built-in
                  categories, User Library, Current Project, Packs and Places (including
                  numbered "Places/<name> (k)" folders). Tracks inside a .als Live Set
                  list and import via list_set_tracks and load_set_track.

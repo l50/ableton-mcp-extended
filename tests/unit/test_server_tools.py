@@ -206,8 +206,6 @@ ERROR_CASES = [
     (tools.session.set_tempo, {"tempo": 100}, "Error setting tempo: boom"),
     (tools.browser.load_instrument_or_effect, {"track_index": 1, "uri": "u"},
      "Error loading instrument by URI: boom"),
-    (tools.browser.load_browser_item, {"track_index": 1, "uri": "u"},
-     "Error loading browser item by URI: boom"),
     (tools.browser.list_set_tracks, {"als_path": "Places/Vault/Song.als"},
      "Error listing tracks in Live Set: boom"),
     (tools.browser.load_set_track, {"als_path": "Places/Vault/Song.als", "track_name": "Riff"},
@@ -357,6 +355,9 @@ class TestLoadInstrument:
 
     @pytest.mark.parametrize("reply,expected", [
         ({"loaded": True, "new_devices": ["Operator"]},
+         "Loaded instrument with URI 'query:Synths#Operator' on track 2. New devices: Operator"),
+        ({"loaded": True, "created": "device", "item_name": "Operator", "track_name": "Keys",
+          "device_name": "Operator", "device_index": 0, "new_devices": ["Operator"]},
          "Loaded instrument with URI 'query:Synths#Operator' on track 2. New devices: Operator"),
         ({"loaded": True, "devices_after": ["EQ Eight", "Operator"]},
          ("Loaded instrument with URI 'query:Synths#Operator' on track 2. "
