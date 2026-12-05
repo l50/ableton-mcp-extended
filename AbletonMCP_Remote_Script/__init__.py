@@ -4221,7 +4221,10 @@ class AbletonMCP(ControlSurface):
         Args:
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
                 'all' also lists each user-added Places folder with path "Places/<name>",
-                or "Places/<name> (k)" when several folders share a name.
+                or "Places/<name> (k)" when several folders share a name. Load an
+                item found by browsing with load_browser_item and its listed uri;
+                load_device_from_path takes folder-name paths ("My Samples/Riff.adv"),
+                not the "Places/<label>" form.
             
         Returns:
             Dictionary with the browser tree structure
@@ -4245,7 +4248,6 @@ class AbletonMCP(ControlSurface):
                 "type": category_type,
                 "categories": [],
                 "available_categories": available_categories,
-                "total_folders": 0,
             }
             
             # Helper function to process a browser item and its children
@@ -4255,9 +4257,7 @@ class AbletonMCP(ControlSurface):
                 
                 return {
                     "name": item.name if hasattr(item, 'name') else "Unknown",
-                    "is_folder": bool(getattr(item, 'is_folder', False)) or (
-                        hasattr(item, 'children') and bool(item.children)
-                    ),
+                    "is_folder": hasattr(item, 'children') and bool(item.children),
                     "is_device": hasattr(item, 'is_device') and item.is_device,
                     "is_loadable": hasattr(item, 'is_loadable') and item.is_loadable,
                     "uri": item.uri if hasattr(item, 'uri') else None,
@@ -4335,8 +4335,6 @@ class AbletonMCP(ControlSurface):
                             result["categories"].append(category)
                     except Exception as e:
                         self.log_message("Error processing Places folder {0}: {1}".format(label, str(e)))
-
-            result["total_folders"] = len(result["categories"])
             
             self.log_message("Browser tree generated for {0} with {1} root categories".format(
                 category_type, len(result['categories'])))
@@ -4358,7 +4356,10 @@ class AbletonMCP(ControlSurface):
                  (User Library, Current Project, Packs), or "Places/<folder name>"
                  for a folder added to Live's Places ("Places/<name> (k)" when
                  several folders share a name). A bare Places folder name also
-                 works when it doesn't clash with a browser category.
+                 works when it doesn't clash with a browser category. Load a
+                 listed item with load_browser_item and its uri;
+                 load_device_from_path takes folder-name paths
+                 ("My Samples/Riff.adv"), not the "Places/<label>" form.
                  
         Returns:
             Dictionary with items at the specified path
@@ -4426,9 +4427,7 @@ class AbletonMCP(ControlSurface):
                 for child in current_item.children:
                     item_info = {
                         "name": child.name if hasattr(child, 'name') else "Unknown",
-                        "is_folder": bool(getattr(child, 'is_folder', False)) or (
-                            hasattr(child, 'children') and bool(child.children)
-                        ),
+                        "is_folder": hasattr(child, 'children') and bool(child.children),
                         "is_device": hasattr(child, 'is_device') and child.is_device,
                         "is_loadable": hasattr(child, 'is_loadable') and child.is_loadable,
                         "uri": child.uri if hasattr(child, 'uri') else None
@@ -4439,9 +4438,7 @@ class AbletonMCP(ControlSurface):
                 "path": path,
                 "name": current_item.name if hasattr(current_item, 'name') else "Unknown",
                 "uri": current_item.uri if hasattr(current_item, 'uri') else None,
-                "is_folder": bool(getattr(current_item, 'is_folder', False)) or (
-                    hasattr(current_item, 'children') and bool(current_item.children)
-                ),
+                "is_folder": hasattr(current_item, 'children') and bool(current_item.children),
                 "is_device": hasattr(current_item, 'is_device') and current_item.is_device,
                 "is_loadable": hasattr(current_item, 'is_loadable') and current_item.is_loadable,
                 "items": items

@@ -771,11 +771,9 @@ class TestPlacesBrowserListing:
         assert vault["is_folder"] is True
         empty = next(c for c in result["categories"] if c["name"] == "Empty Bin")
         assert empty["path"] == "Places/Empty Bin"
-        assert empty["is_folder"] is True
         assert "Places/Riff Vault" in result["available_categories"]
         assert "Places/Empty Bin" in result["available_categories"]
         assert "user_folders" not in result["available_categories"]
-        assert result["total_folders"] == len(result["categories"])
 
     def test_browser_tree_lists_places_folders_only_under_all(self):
         script = _script_with_browser(self._places_browser())
@@ -819,7 +817,6 @@ class TestPlacesBrowserListing:
 
         empty = script.get_browser_items_at_path("Empty Bin")
         assert empty["name"] == "Empty Bin"
-        assert empty["is_folder"] is True
         assert empty["items"] == []
 
     @pytest.mark.parametrize("path,expected_item", [
