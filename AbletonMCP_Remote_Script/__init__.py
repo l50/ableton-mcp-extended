@@ -2691,15 +2691,21 @@ class AbletonMCP(ControlSurface):
                 seen_ids.add(id(item))
                 group.append(item)
 
+        places_roots = {
+            root_name: self._resolve_places_root_attr(browser, root_name)[0]
+            for root_name in ("user library", "current project", "packs")
+        }
+        folders = [folder for folder, _ in self._browser_user_folders(browser)]
+
         uri_text = str(uri or "")
         if uri_text.startswith("userfolder:"):
-            for folder, _ in self._browser_user_folders(browser):
+            for folder in folders:
                 folder_uri = getattr(folder, "uri", None)
                 if folder_uri and uri_text.startswith(folder_uri):
                     add(named, folder)
         for prefix, root_name in self._PLACES_QUERY_URI_ROOTS:
             if uri_text.startswith(prefix):
-                add(named, self._resolve_places_root_attr(browser, root_name)[0])
+                add(named, places_roots[root_name])
 
         for attr in self._BUILTIN_BROWSER_CATEGORIES:
             try:
@@ -2707,15 +2713,13 @@ class AbletonMCP(ControlSurface):
             except Exception as e:
                 self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
 
-        for root_name in ("user library", "current project"):
-            item, _ = self._resolve_places_root_attr(browser, root_name)
+        ordered_places = (
+            [places_roots["user library"], places_roots["current project"]]
+            + folders
+            + [places_roots["packs"]]
+        )
+        for item in ordered_places:
             add(places, item)
-
-        for folder, _ in self._browser_user_folders(browser):
-            add(places, folder)
-
-        packs_item, _ = self._resolve_places_root_attr(browser, "packs")
-        add(places, packs_item)
 
         skip = (
             set(self._BUILTIN_BROWSER_CATEGORIES)

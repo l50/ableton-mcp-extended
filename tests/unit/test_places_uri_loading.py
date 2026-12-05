@@ -804,6 +804,38 @@ class TestPlacesAndRootsUriLoading:
 
         assert (result["uri"], result["created"]) == (uri, "device")
 
+    @pytest.mark.parametrize(
+        "uri,root_name",
+        [
+            ("query:UserLibrary#Presets:Missing.adv", "User Library"),
+            ("userfolder:/music/Northwind%20Vault#Riffs:Missing.wav", "Northwind Vault"),
+        ],
+    )
+    def test_missed_uri_walks_the_root_it_names_once_with_fresh_live_wrappers(self, uri, root_name):
+        script, base, _ = make_wired_script([make_midi_track("Keys")])
+
+        def rewrap(item):
+            return Item(item.name, item.children, uri=item.uri, is_folder=True)
+
+        class FreshWrapperBrowser:
+            """Live's Boost.Python browser builds a new wrapper on every attribute read."""
+
+            def __dir__(self):
+                return dir(base)
+
+            def __getattr__(self, name):
+                value = getattr(base, name)
+                if name == "user_folders":
+                    return [rewrap(folder) for folder in value]
+                return rewrap(value) if isinstance(value, Item) else value
+
+        original = script._find_browser_item_by_uri
+        with patch.object(script, "_find_browser_item_by_uri", wraps=original) as spy:
+            assert script._find_browser_item_by_uri(FreshWrapperBrowser(), uri) is None
+
+        walked_roots = [c.args[0].name for c in spy.call_args_list if c.args[3:4] == (1,)]
+        assert walked_roots.count(root_name) == 1
+
     def test_screen_access_guard_stays_active_in_unit_tests(self):
         with pytest.raises(ScreenAccessBlocked):
             subprocess.Popen(["osascript", "-e", "1"])
