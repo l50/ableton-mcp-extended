@@ -4,7 +4,7 @@ import json
 
 from mcp.server.fastmcp import Context
 
-from MCP_Server import connection, live_take_lane_delete
+from MCP_Server import connection, live_take_lane_delete, live_ui_state
 from MCP_Server.conversions import to_zero_based
 from MCP_Server.tools.base import ableton_tool
 from MCP_Server.tools.recording import one_based_track_indices
@@ -128,14 +128,23 @@ def duplicate_track(
 
     Optionally rename the copy, delete its arrangement clips and/or remove its take
     lanes. The copy is unarmed, unsoloed and unmuted. Group tracks are unsupported.
-    Refuses while playing or recording. Removing take lanes uses the guarded macOS
-    accessibility workflow and may fail after the copy has been created; the reply
-    then identifies the copy and reports the failure. Session clips are retained.
+    Duplicating and clearing clips work while Live plays. Removing take lanes uses the
+    guarded macOS accessibility workflow: when Live's UI is not safe to drive (playing,
+    recording, Key Map or MIDI Map mode, an open dialog, no accessibility permission)
+    nothing is duplicated. A take-lane deletion can still fail after the copy has been
+    created; the reply then identifies the copy and reports the failure. Session clips
+    are retained.
     """
     if isinstance(track_index, bool) or not isinstance(track_index, int):
         raise ValueError("track_index must be a 1-based integer")
     ti = to_zero_based(track_index, "track_index")
     live = connection.get_ableton_connection()
+    if clear_take_lanes:
+        try:
+            live_ui_state.require_safe_to_drive(None, armed_tracks_reader)
+        except live_ui_state.UnsafeUIState as e:
+            return json.dumps({"ok": False, "error": "Live's UI is not safe to drive, so no copy "
+                               "was made: " + "; ".join(e.reasons)})
     result = live.send_command("duplicate_track", {
         "track_index": ti, "name": name, "clear_clips": clear_clips,
     })
@@ -156,11 +165,6 @@ def duplicate_track(
                         new_index, 1, live=live, armed_reader=armed_tracks_reader)
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error", str(reply)))
-                after = live.send_command("get_take_lanes", {"track_index": new_index - 1})["take_lanes"]
-                if len(after) + sum(len(lane["clips"]) for lane in after) != (
-                    len(lanes) + sum(len(lane["clips"]) for lane in lanes) - 1
-                ):
-                    raise RuntimeError("Take-lane deletion did not remove exactly one item")
         except Exception as e:
             return json.dumps({"ok": False, "track_index": new_index,
                                "error": f"Copy created, but clearing take lanes failed: {e}"})

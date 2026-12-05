@@ -295,7 +295,7 @@ case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track n
 `Kick, Sub` is refused as ambiguous. Avoid
 renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
 
-`duplicate_track(track_index, name=None, clear_clips=False, clear_take_lanes=False)` copies a session track immediately after its source and returns the new 1-based index. The copy is unarmed, unsoloed and unmuted. `clear_clips` removes arrangement clips (session clips remain); `clear_take_lanes` removes the copy's take lanes using the guarded macOS accessibility workflow described below. The tool refuses while playing or recording and does not support group tracks. If a take-lane deletion fails, the reply identifies the already-created copy and the error; earlier deletions remain applied.
+`duplicate_track(track_index, name=None, clear_clips=False, clear_take_lanes=False)` copies a session track immediately after its source and returns the new 1-based index. The copy is unarmed, unsoloed and unmuted. `clear_clips` removes arrangement clips (session clips remain); `clear_take_lanes` removes the copy's take lanes using the guarded macOS accessibility workflow described below. Duplicating and clearing clips work while Live plays; with `clear_take_lanes`, the tool first checks that Live's UI is safe to drive (not playing or recording, no Key Map or MIDI Map mode, no open dialog, accessibility permitted) and makes no copy if it is not. Group tracks are not supported. If a take-lane deletion fails, the reply identifies the already-created copy and the error; earlier deletions remain applied.
 
 ## Take lanes (macOS)
 

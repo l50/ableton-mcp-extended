@@ -48,16 +48,44 @@ def test_remote_duplicate_copies_only_source_and_clears_arrangement(clear):
     assert new.take_lanes == before["take_lanes"]
 
 
+def _ui_state(playing=False):
+    return {"ok": True, "running": True, "key_map_mode": False, "midi_map_mode": False,
+            "dialogs": [], "computer_midi_keyboard": False, "unreadable": [],
+            "transport": {"playing": playing, "recording": False}}
+
+
+@pytest.fixture
+def safe_ui(monkeypatch):
+    monkeypatch.setattr(tracks.live_ui_state, "read_ui_state", lambda *a, **kw: _ui_state())
+
+
 @pytest.mark.parametrize("flag", ["is_playing", "record_mode", "session_record"])
-def test_remote_refuses_transport_before_mutation(flag):
+def test_duplicate_and_clear_clips_proceed_while_transport_runs(monkeypatch, flag):
     song = Song()
     setattr(song, flag, True)
-    with pytest.raises(RuntimeError, match="playing or recording"):
-        _make_script(song)._duplicate_track({"track_index": 0})
+    script = _make_script(song)
+    live = SimpleNamespace(send_command=MagicMock(side_effect=lambda cmd, params: script._duplicate_track(params)))
+    monkeypatch.setattr(tracks.connection, "get_ableton_connection", lambda: live)
+    result = json.loads(tracks.duplicate_track(None, 1, clear_clips=True))
+    assert result == {"ok": True, "track_index": 2, "name": "Guitar"}
+    assert len(song.tracks) == 2 and song.tracks[1].arrangement_clips == []
+    assert song.tracks[0].arrangement_clips == ["a", "b", "c"]
+
+
+def test_clear_take_lanes_refuses_unsafe_ui_before_copying(monkeypatch):
+    song = Song()
+    script = _make_script(song)
+    live = SimpleNamespace(send_command=MagicMock(side_effect=lambda cmd, params: script._duplicate_track(params)))
+    monkeypatch.setattr(tracks.connection, "get_ableton_connection", lambda: live)
+    monkeypatch.setattr(tracks.live_ui_state, "read_ui_state", lambda *a, **kw: _ui_state(playing=True))
+    result = json.loads(tracks.duplicate_track(None, 1, clear_take_lanes=True))
+    assert result["ok"] is False and "track_index" not in result
+    assert "no copy was made" in result["error"] and "playing" in result["error"]
     assert len(song.tracks) == 1
+    live.send_command.assert_not_called()
 
 
-def test_tool_clears_only_copy_take_lanes(monkeypatch):
+def test_tool_clears_only_copy_take_lanes(monkeypatch, safe_ui):
     song = Song()
     script = _make_script(song)
     before = copy.deepcopy(song.tracks[0].__dict__)
@@ -86,7 +114,7 @@ def test_tool_clears_only_copy_take_lanes(monkeypatch):
     assert not song.tracks[1].arrangement_clips and not song.tracks[1].take_lanes
 
 
-def test_lane_failure_reports_created_copy(monkeypatch):
+def test_lane_failure_reports_created_copy(monkeypatch, safe_ui):
     live = SimpleNamespace(send_command=MagicMock(side_effect=[
         {"track_index": 1, "name": "Copy"}, {"take_lanes": [{"clips": []}]}]))
     monkeypatch.setattr(tracks.connection, "get_ableton_connection", lambda: live)

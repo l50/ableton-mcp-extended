@@ -886,9 +886,6 @@ class AbletonMCP(ControlSurface):
         tracks = list(self._song.tracks)
         if index < 0 or index >= len(tracks):
             raise IndexError("track_index out of range")
-        if any(bool(getattr(self._song, key, False)) for key in
-               ("is_playing", "record_mode", "session_record")):
-            raise RuntimeError("Cannot duplicate while playing or recording")
         source = tracks[index]
         if self._safe_attr(source, "is_foldable", False):
             raise ValueError("Duplicating group tracks is not supported")
