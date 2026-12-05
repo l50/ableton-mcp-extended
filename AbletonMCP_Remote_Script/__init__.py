@@ -2354,11 +2354,11 @@ class AbletonMCP(ControlSurface):
     def _load_browser_item(self, track_index, item_uri):
         """Load a browser item onto a track by its URI.
 
-        Audio files on audio tracks, MIDI files and Live Clips load with an
-        empty Session slot on the track highlighted, never over an existing
-        clip; Live may put a MIDI file or Live Clip on a new track instead, and
-        the result names where the clip went. Audio files on MIDI tracks load
-        as Simpler.
+        Audio files on audio tracks, MIDI files (refused on audio tracks) and
+        Live Clips load with an empty Session slot on the track highlighted,
+        never over an existing clip; Live may put the clip in that slot, in the
+        track's Arrangement, or on a new track, and the result names where it
+        went. Audio files on MIDI tracks load as Simpler.
         """
         try:
             if track_index < 0 or track_index >= len(self._song.tracks):
@@ -4982,8 +4982,8 @@ class AbletonMCP(ControlSurface):
                 item (instrument, effect, preset, rack, plug-in, audio file, or .mid/.alc
                 clip file) listed under built-in categories, User Library, Current
                 Project, Packs or Places loads by its listed uri via
-                load_instrument_or_effect; a .mid/.alc clip file lands in an empty
-                Session slot on that track or on a new track, as the reply says. Tracks inside
+                load_instrument_or_effect (see _load_browser_item for clip-file
+                placement and track rules). Tracks inside
                 another Live Set (.als) are listed and imported with list_set_tracks
                 and load_set_track. load_device_from_path walks a folder-name path
                 ("My Samples/My Rack.adg", checking User Library first and the first
@@ -5123,7 +5123,8 @@ class AbletonMCP(ControlSurface):
                  works when it doesn't clash with a browser category. Any loadable
                  item returned here (device, preset, rack, plug-in, audio file, or
                  .mid/.alc clip file) with a uri loads via load_instrument_or_effect
-                 (a .mid/.alc clip file may land on a new track), across built-in
+                 (see _load_browser_item for clip-file placement and track rules),
+                 across built-in
                  categories, User Library, Current Project, Packs and Places (including
                  numbered "Places/<name> (k)" folders). Tracks inside a .als Live Set
                  list and import via list_set_tracks and load_set_track.

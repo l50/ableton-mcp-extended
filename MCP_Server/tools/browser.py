@@ -119,9 +119,8 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     Any loadable item (instrument, effect, preset, rack, plug-in, audio file, or
     .mid/.alc clip file) listed under built-in categories, User Library, Current
     Project, Packs or Places (including numbered "Places/<name> (k)" folders)
-    loads by its listed uri with load_instrument_or_effect; a .mid/.alc clip
-    file lands in an empty Session slot on that track or on a new track, as the
-    reply says.
+    loads by its listed uri with load_instrument_or_effect (see
+    load_instrument_or_effect for clip-file placement and track rules).
     Tracks inside another Live Set (.als) are listed and imported with
     list_set_tracks and load_set_track. load_device_from_path remains for
     loading a .adv, .adg or .amxd file directly by folder-name path (checking
@@ -169,8 +168,8 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       rack, plug-in, audio file such as .wav, .aif, .flac or .mp3, MIDI file
       (.mid) or Live Clip (.alc)) loads via load_instrument_or_effect, including
       items under Places (and numbered 'Places/<name> (k)' folders), User
-      Library, Current Project and Packs. A MIDI file or Live Clip lands in an
-      empty Session slot on that track or on a new track, as the reply says. Tracks inside a .als Live Set have no
+      Library, Current Project and Packs (see load_instrument_or_effect for
+      clip-file placement and track rules). Tracks inside a .als Live Set have no
       children in this listing; use list_set_tracks and load_set_track to list
       and import them. Use load_device_from_path when loading a .adv, .adg or
       .amxd file directly by folder-name path without browsing for a URI first,
@@ -195,16 +194,17 @@ def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     Searches built-in categories (instruments, sounds, drums, audio effects,
     MIDI effects, plugins), Places roots (User Library, Current Project, Packs),
     and user-added Places folders. Loading an audio file places a Session audio
-    clip on an audio track or a Simpler device on a MIDI track. Audio files,
-    MIDI files (.mid, .midi) and Live Clips (.alc) load with the highlighted or
-    first empty Session clip slot on the track selected and never replace an
-    existing clip; a track with no empty clip slot is refused before anything
-    changes, as are group and non-MIDI non-audio tracks for audio files. MIDI
-    files requested on an audio track are refused before selection or loading;
-    choose a MIDI track. Live may put a MIDI file or Live Clip on a new track instead of track_index; the
-    reply names the track that got the clip (1-based), the clip, and where it
-    sits (Session slot or Arrangement bar), and an error says nothing was
-    loaded when no clip appears. Audio files and items under
+    clip on an audio track or a Simpler device on a MIDI track. Audio files on
+    audio tracks, MIDI files (.mid, .midi) and Live Clips (.alc) load with the
+    highlighted or first empty Session clip slot on the track selected and never
+    replace an existing clip; a track with no empty clip slot is refused before
+    anything changes, as are group and non-MIDI non-audio tracks for audio
+    files. MIDI files requested on an audio track are refused before selection
+    or loading; choose a MIDI track. Live may put a MIDI file or Live Clip in
+    that track's Arrangement or on a new track instead of track_index; the reply
+    names the track that got the clip (1-based), the clip, and where it sits
+    (Session slot or Arrangement bar), and an error says nothing was loaded when
+    no clip appears. Audio files and items under
     Places, User Library, Current Project or Packs report what was created, the
     track, and the 1-based slot or device position; built-in category items
     report the new devices on the track. For tracks inside
