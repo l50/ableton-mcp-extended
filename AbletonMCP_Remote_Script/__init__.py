@@ -1924,7 +1924,7 @@ class AbletonMCP(ControlSurface):
         return [part.strip() for part in path.split("/") if part and part.strip()]
 
     def _resolve_browser_root_category(self, browser, root_category, browser_attrs=None):
-        """Resolve a root browser category to the corresponding browser item."""
+        """Resolve a root browser category or Places folder to the corresponding browser item."""
         normalized_root = self._normalize_browser_category_name(root_category)
 
         standard_roots = {
@@ -1940,13 +1940,24 @@ class AbletonMCP(ControlSurface):
         if attr_name and hasattr(browser, attr_name):
             return getattr(browser, attr_name), attr_name
 
+        places_item, places_attr = self._resolve_places_root_attr(browser, root_category)
+        if places_item is not None:
+            return places_item, places_attr
+
         attrs = browser_attrs if browser_attrs is not None else [a for a in dir(browser) if not a.startswith('_')]
+        places_attrs = set(self._BROWSER_ROOT_NAMES.values())
         for attr in attrs:
+            if attr == "user_folders" or attr in places_attrs:
+                continue
             if self._normalize_browser_category_name(attr) == normalized_root:
                 try:
                     return getattr(browser, attr), attr
                 except Exception as e:
                     self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
+
+        folder = self._resolve_places_user_folder(browser, root_category)
+        if folder is not None:
+            return folder, folder.name
 
         return None, normalized_root
     
@@ -2119,6 +2130,51 @@ class AbletonMCP(ControlSurface):
             shown += ", ... ({0} in all)".format(len(names))
         return shown
 
+    def _browser_user_folders(self, browser):
+        """Return (folder, name) pairs for folders added to Live's Places."""
+        try:
+            folders = list(getattr(browser, "user_folders", None) or [])
+        except Exception as e:
+            self.log_message("Error accessing browser user_folders: {0}".format(str(e)))
+            return []
+        result = []
+        for folder in folders:
+            name = getattr(folder, "name", None)
+            if name and name.strip():
+                result.append((folder, name))
+        return result
+
+    def _resolve_places_root_attr(self, browser, name):
+        """Resolve a built-in Places root ('User Library', 'Current Project', 'Packs')."""
+        first = (name or "").strip().lower().replace("_", " ").replace("-", " ")
+        first = " ".join(first.split())
+        attr = self._BROWSER_ROOT_NAMES.get(first)
+        if attr is not None:
+            try:
+                item = getattr(browser, attr, None)
+            except Exception as e:
+                self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
+                return None, None
+            if item is not None:
+                return item, attr
+        return None, None
+
+    def _resolve_places_user_folder(self, browser, name):
+        """Find a user-added Places folder by name (case-insensitive)."""
+        wanted = (name or "").strip().lower()
+        for folder, folder_name in self._browser_user_folders(browser):
+            if folder_name.strip().lower() == wanted:
+                return folder
+        return None
+
+    def _available_browser_roots(self, browser, browser_attrs):
+        """List available browser category attributes and Places folder names."""
+        available = [attr for attr in browser_attrs if attr != "user_folders"]
+        for _, name in self._browser_user_folders(browser):
+            if name not in available:
+                available.append(name)
+        return available
+
     def _browser_file_root(self, browser, parts):
         """Pick the browser root a file path starts in.
 
@@ -2127,17 +2183,15 @@ class AbletonMCP(ControlSurface):
         to Live's Places starts there; anything else is relative to the User
         Library, which is where saved presets and devices live.
         """
-        first = parts[0].strip().lower().replace("_", " ").replace("-", " ")
-        first = " ".join(first.split())
-        attr = self._BROWSER_ROOT_NAMES.get(first)
-        if attr is not None and getattr(browser, attr, None) is not None:
-            return getattr(browser, attr), parts[1:]
+        item, _ = self._resolve_places_root_attr(browser, parts[0])
+        if item is not None:
+            return item, parts[1:]
         user_library = getattr(browser, "user_library", None)
         if user_library is not None and self._find_browser_child(user_library, parts[0]):
             return user_library, parts
-        for folder in list(getattr(browser, "user_folders", None) or []):
-            if folder.name.strip().lower() == parts[0].strip().lower():
-                return folder, parts[1:]
+        folder = self._resolve_places_user_folder(browser, parts[0])
+        if folder is not None:
+            return folder, parts[1:]
         if user_library is None:
             raise ValueError("The browser has no User Library")
         return user_library, parts
@@ -4119,10 +4173,11 @@ class AbletonMCP(ControlSurface):
     
     def get_browser_tree(self, category_type="all"):
         """
-        Get a simplified tree of browser categories.
+        Get a simplified tree of browser categories and Places folders.
         
         Args:
-            category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.)
+            category_type: Type of categories to get ('all', 'places', 'user_folders',
+                'instruments', 'sounds', a Places root, or a Places folder name)
             
         Returns:
             Dictionary with the browser tree structure
@@ -4141,10 +4196,12 @@ class AbletonMCP(ControlSurface):
             browser_attrs = [attr for attr in dir(app.browser) if not attr.startswith('_')]
             self.log_message("Available browser attributes: {0}".format(browser_attrs))
             
+            available_categories = self._available_browser_roots(app.browser, browser_attrs)
             result = {
                 "type": category_type,
                 "categories": [],
-                "available_categories": browser_attrs
+                "available_categories": available_categories,
+                "total_folders": 0,
             }
             
             # Helper function to process a browser item and its children
@@ -4152,20 +4209,25 @@ class AbletonMCP(ControlSurface):
                 if not item:
                     return None
                 
-                result = {
+                return {
                     "name": item.name if hasattr(item, 'name') else "Unknown",
-                    "is_folder": hasattr(item, 'children') and bool(item.children),
+                    "is_folder": bool(getattr(item, 'is_folder', False)) or (
+                        hasattr(item, 'children') and bool(item.children)
+                    ),
                     "is_device": hasattr(item, 'is_device') and item.is_device,
                     "is_loadable": hasattr(item, 'is_loadable') and item.is_loadable,
                     "uri": item.uri if hasattr(item, 'uri') else None,
                     "children": []
                 }
-                
-                
-                return result
+
+            normalized_type = self._normalize_browser_category_name(category_type)
+            raw_type = (category_type or "").strip().lower()
+            is_all = normalized_type == "all"
+            is_places = normalized_type == "places"
+            is_user_folders = normalized_type == "user_folders"
             
             # Process based on category type and available attributes
-            if (category_type == "all" or category_type == "instruments") and hasattr(app.browser, 'instruments'):
+            if (is_all or normalized_type == "instruments") and hasattr(app.browser, 'instruments'):
                 try:
                     instruments = process_item(app.browser.instruments)
                     if instruments:
@@ -4174,7 +4236,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing instruments: {0}".format(str(e)))
             
-            if (category_type == "all" or category_type == "sounds") and hasattr(app.browser, 'sounds'):
+            if (is_all or normalized_type == "sounds") and hasattr(app.browser, 'sounds'):
                 try:
                     sounds = process_item(app.browser.sounds)
                     if sounds:
@@ -4183,7 +4245,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing sounds: {0}".format(str(e)))
             
-            if (category_type == "all" or category_type == "drums") and hasattr(app.browser, 'drums'):
+            if (is_all or normalized_type == "drums") and hasattr(app.browser, 'drums'):
                 try:
                     drums = process_item(app.browser.drums)
                     if drums:
@@ -4192,7 +4254,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing drums: {0}".format(str(e)))
             
-            if (category_type == "all" or category_type == "audio_effects") and hasattr(app.browser, 'audio_effects'):
+            if (is_all or normalized_type == "audio_effects") and hasattr(app.browser, 'audio_effects'):
                 try:
                     audio_effects = process_item(app.browser.audio_effects)
                     if audio_effects:
@@ -4201,7 +4263,7 @@ class AbletonMCP(ControlSurface):
                 except Exception as e:
                     self.log_message("Error processing audio_effects: {0}".format(str(e)))
             
-            if (category_type == "all" or category_type == "midi_effects") and hasattr(app.browser, 'midi_effects'):
+            if (is_all or normalized_type == "midi_effects") and hasattr(app.browser, 'midi_effects'):
                 try:
                     midi_effects = process_item(app.browser.midi_effects)
                     if midi_effects:
@@ -4211,9 +4273,13 @@ class AbletonMCP(ControlSurface):
                     self.log_message("Error processing midi_effects: {0}".format(str(e)))
             
             # Try to process other potentially available categories
+            places_attrs = set(self._BROWSER_ROOT_NAMES.values())
             for attr in browser_attrs:
-                if attr not in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects'] and \
-                   (category_type == "all" or category_type == attr):
+                if attr in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects', 'user_folders']:
+                    continue
+                if is_all or normalized_type == self._normalize_browser_category_name(attr) or (
+                    is_places and attr in places_attrs
+                ):
                     try:
                         item = getattr(app.browser, attr)
                         if hasattr(item, 'children') or hasattr(item, 'name'):
@@ -4223,6 +4289,19 @@ class AbletonMCP(ControlSurface):
                                 result["categories"].append(category)
                     except Exception as e:
                         self.log_message("Error processing {0}: {1}".format(attr, str(e)))
+
+            # Include folders added to Live's Places (browser.user_folders)
+            for folder, folder_name in self._browser_user_folders(app.browser):
+                if is_all or is_places or is_user_folders or folder_name.strip().lower() == raw_type:
+                    try:
+                        category = process_item(folder)
+                        if category:
+                            category["path"] = folder_name
+                            result["categories"].append(category)
+                    except Exception as e:
+                        self.log_message("Error processing Places folder {0}: {1}".format(folder_name, str(e)))
+
+            result["total_folders"] = len(result["categories"])
             
             self.log_message("Browser tree generated for {0} with {1} root categories".format(
                 category_type, len(result['categories'])))
@@ -4238,9 +4317,10 @@ class AbletonMCP(ControlSurface):
         Get browser items at a specific path.
         
         Args:
-            path: Path in the format "category/folder/subfolder"
-                 where category is one of: instruments, sounds, drums, audio_effects, midi_effects
-                 or any other available browser category
+            path: Path in the format "root/folder/subfolder"
+                 where root is a browser category (instruments, sounds, drums,
+                 audio_effects, midi_effects, plugins, etc.), a Places root
+                 (User Library, Current Project, Packs), or a Places folder name
                  
         Returns:
             Dictionary with items at the specified path
@@ -4276,7 +4356,7 @@ class AbletonMCP(ControlSurface):
                     "error": "Unknown or unavailable category: {0}".format(
                         self._normalize_browser_category_name(root_category)
                     ),
-                    "available_categories": browser_attrs,
+                    "available_categories": self._available_browser_roots(app.browser, browser_attrs),
                     "items": []
                 }
 
@@ -4298,7 +4378,7 @@ class AbletonMCP(ControlSurface):
                 
                 found = False
                 for child in current_item.children:
-                    if hasattr(child, 'name') and child.name.lower() == part.lower():
+                    if hasattr(child, 'name') and child.name.strip().lower() == part.lower():
                         current_item = child
                         found = True
                         break
@@ -4316,7 +4396,9 @@ class AbletonMCP(ControlSurface):
                 for child in current_item.children:
                     item_info = {
                         "name": child.name if hasattr(child, 'name') else "Unknown",
-                        "is_folder": hasattr(child, 'children') and bool(child.children),
+                        "is_folder": bool(getattr(child, 'is_folder', False)) or (
+                            hasattr(child, 'children') and bool(child.children)
+                        ),
                         "is_device": hasattr(child, 'is_device') and child.is_device,
                         "is_loadable": hasattr(child, 'is_loadable') and child.is_loadable,
                         "uri": child.uri if hasattr(child, 'uri') else None
@@ -4327,7 +4409,9 @@ class AbletonMCP(ControlSurface):
                 "path": path,
                 "name": current_item.name if hasattr(current_item, 'name') else "Unknown",
                 "uri": current_item.uri if hasattr(current_item, 'uri') else None,
-                "is_folder": hasattr(current_item, 'children') and bool(current_item.children),
+                "is_folder": bool(getattr(current_item, 'is_folder', False)) or (
+                    hasattr(current_item, 'children') and bool(current_item.children)
+                ),
                 "is_device": hasattr(current_item, 'is_device') and current_item.is_device,
                 "is_loadable": hasattr(current_item, 'is_loadable') and current_item.is_loadable,
                 "items": items

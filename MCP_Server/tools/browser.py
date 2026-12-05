@@ -64,10 +64,15 @@ def _load_item(ableton: connection.AbletonConnection, track_index: int, uri: str
 @ableton_tool("getting browser tree", format_error=_browser_error("getting browser tree"))
 def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     """
-    Get a hierarchical tree of browser categories from Ableton.
+    Get a hierarchical tree of browser categories and Places folders from Ableton.
+
+    Includes built-in categories, Places roots (User Library, Current Project,
+    Packs), and any folders added to Live's Places.
 
     Parameters:
-    - category_type: Type of categories to get ('all', 'instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects')
+    - category_type: Category or Places filter to get ('all', 'places',
+      'user_folders', 'instruments', 'sounds', 'drums', 'audio_effects',
+      'midi_effects', a Places root such as 'User Library', or a Places folder name).
     """
     result = connection.get_ableton_connection().send_command(
         "get_browser_tree", {"category_type": category_type}
@@ -93,8 +98,12 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
     Get browser items at a specific path in Ableton's browser.
 
     Parameters:
-    - path: Path in the format "category/folder/subfolder"
-            where category is one of the available browser categories in Ableton
+    - path: Slash-separated path in the format "root/folder/subfolder", where
+      root is a browser category (e.g. 'instruments', 'sounds', 'drums',
+      'audio_effects', 'midi_effects', 'plugins'), a Places root
+      ('User Library', 'Current Project', 'Packs'), or the name of a folder
+      added to Live's Places (e.g. 'My Samples' or 'My Samples/Drums').
+      Use get_browser_tree to discover available categories and Places folders.
     """
     result = connection.get_ableton_connection().send_command(
         "get_browser_items_at_path", {"path": path}

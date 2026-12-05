@@ -69,7 +69,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Get information about existing clip envelopes.
 
 * **Browser Integration:**
-    * Navigate and list items from Ableton's browser.
+    * Navigate and list items from Ableton's browser, including categories, Places roots (`User Library`, `Current Project`, `Packs`), and folders added to Live's Places (`get_browser_tree`, `get_browser_items_at_path`).
     * Load instruments, effects, and samples directly from a browser path or URI.
     * Import audio files directly into audio tracks or clip slots.
 
@@ -408,6 +408,10 @@ A path alternates devices and chains and starts with a device on the track. A ba
 - `device_path` replaces `device_index`, `device_name` and `chain_index`. Giving both is an error, and so is a path that doesn't lead to a device. The error names the step that failed.
 
 A Remote Script that predates device paths would ignore `device_path` and act on the track's first device. The tools send an out-of-range `device_index` with every path, so that older script rejects the request instead.
+
+### Browsing categories and Places folders
+
+`get_browser_tree(category_type="all")` lists Ableton's browser categories, Places roots (`User Library`, `Current Project`, `Packs`), and any user-added folders in Live's Places (`category_type="places"` lists only Places roots and Places folders; `category_type="user_folders"` lists only user-added Places folders). `get_browser_items_at_path(path)` lists items at any depth under a browser category (such as `instruments/Synths`), a Places root (`User Library/Presets`, `Current Project`, `Packs`), or a Places folder name as the path's first part (such as `My Samples` or `My Samples/Drums`).
 
 ### Loading a device, preset or rack by path
 
