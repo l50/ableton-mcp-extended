@@ -73,7 +73,10 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     "Places/<name> (2)", ... in Places order. A device preset, rack or Max for
     Live device (.adv, .adg, .amxd) found under Places loads with
     load_device_from_path and a folder-name path (e.g. 'My Samples/My Rack.adg'),
-    not the "Places/<label>" form shown here. load_instrument_or_effect finds a
+    not the "Places/<label>" form shown here. It checks User Library folders
+    first and uses the first Places folder with a given name, so it can't reach
+    a numbered ('<name> (k)') folder or a Places folder named like a top-level
+    User Library folder. load_instrument_or_effect finds a
     uri only under the built-in categories (instruments, sounds, drums, audio
     effects, MIDI effects, plugins), so it can't load a uri listed under Places,
     User Library, Current Project or Packs; other Places items, such as audio
@@ -118,7 +121,10 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       Use get_browser_tree to discover available categories and Places folders.
       A device preset, rack or Max for Live device (.adv, .adg, .amxd) found
       under Places loads with load_device_from_path and a folder-name path
-      (e.g. 'My Samples/My Rack.adg'), not the 'Places/<label>' form.
+      (e.g. 'My Samples/My Rack.adg'), not the 'Places/<label>' form. It checks
+      User Library folders first and uses the first Places folder with a given
+      name, so it can't reach a numbered ('<name> (k)') folder or a Places
+      folder named like a top-level User Library folder.
       load_instrument_or_effect finds a uri only under the built-in categories
       (instruments, sounds, drums, audio effects, MIDI effects, plugins), so it
       can't load a uri listed under Places, User Library, Current Project or

@@ -4224,7 +4224,10 @@ class AbletonMCP(ControlSurface):
                 or "Places/<name> (k)" when several folders share a name. A device
                 preset, rack or Max for Live device (.adv, .adg, .amxd) found under
                 Places loads with load_device_from_path and a folder-name path
-                ("My Samples/My Rack.adg"), not the "Places/<label>" form.
+                ("My Samples/My Rack.adg"), not the "Places/<label>" form. It checks
+                User Library folders first and uses the first Places folder with a
+                given name, so it can't reach a numbered ("<name> (k)") folder or a
+                Places folder named like a top-level User Library folder.
                 load_browser_item finds a uri only under the built-in categories
                 (instruments, sounds, drums, audio effects, MIDI effects, plugins),
                 so it can't load a uri listed under Places, User Library, Current
@@ -4365,6 +4368,10 @@ class AbletonMCP(ControlSurface):
                  preset, rack or Max for Live device (.adv, .adg, .amxd) found
                  under Places loads with load_device_from_path and a folder-name
                  path ("My Samples/My Rack.adg"), not the "Places/<label>" form.
+                 It checks User Library folders first and uses the first Places
+                 folder with a given name, so it can't reach a numbered
+                 ("<name> (k)") folder or a Places folder named like a top-level
+                 User Library folder.
                  load_browser_item finds a uri only under the built-in categories
                  (instruments, sounds, drums, audio effects, MIDI effects,
                  plugins), so it can't load a uri listed under Places, User
