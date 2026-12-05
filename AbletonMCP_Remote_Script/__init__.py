@@ -4,6 +4,7 @@ from __future__ import absolute_import, print_function, unicode_literals
 from _Framework.ControlSurface import ControlSurface
 import socket
 import json
+import math
 import threading
 import time
 import traceback
@@ -64,6 +65,10 @@ MAX_TEMPO_BPM = 999.0
 # per get_automation_parameter call.
 AUTOMATION_MAX_SAMPLES = 32
 AUTOMATION_MAX_FORMAT_VALUES = 512
+# Output meter sampling window bounds and safety sample cap.
+METER_MIN_DURATION_MS = 1
+METER_MAX_DURATION_MS = 5000
+METER_MAX_SAMPLES = 1000
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -286,6 +291,34 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._list_tracks(
                     params.get("include_returns", True),
                     params.get("include_master", True))
+            elif command_type == "get_cpu_load":
+                response["result"] = self._get_cpu_load()
+            elif command_type == "get_output_meters":
+                track_indices, duration_ms = self._validate_output_meters_params(params)
+                response_queue = queue.Queue()
+
+                def start_meter_sampling():
+                    self._run_steps(
+                        self._get_output_meters_steps(track_indices, duration_ms),
+                        response_queue,
+                    )
+
+                try:
+                    self.schedule_message(0, start_meter_sampling)
+                except AssertionError:
+                    start_meter_sampling()
+
+                wait_timeout = max(10.0, (duration_ms / 1000.0) + 5.0)
+                try:
+                    task_response = response_queue.get(timeout=wait_timeout)
+                    if task_response.get("status") == "error":
+                        response["status"] = "error"
+                        response["message"] = task_response.get("message", "Unknown error")
+                    else:
+                        response["result"] = task_response.get("result", {})
+                except queue.Empty:
+                    response["status"] = "error"
+                    response["message"] = "Timeout waiting for meter sampling to complete"
             # Commands that modify Live's state should be scheduled on the main thread
             elif command_type in MAIN_THREAD_COMMANDS:
                 # Use a thread-safe approach with a response queue
@@ -4640,3 +4673,199 @@ class AbletonMCP(ControlSurface):
             "playing": bool(self._song.is_playing),
         })
         return info
+
+    # Output meters and CPU load
+
+    def _monotonic_time(self):
+        """Monotonic timestamp in seconds; separate method so tests can control time."""
+        return getattr(time, "monotonic", time.time)()
+
+    def _get_cpu_load(self):
+        """Return Live's average and peak audio process usage."""
+        app = self.application()
+        if not app:
+            raise RuntimeError("Could not access Live application")
+        try:
+            avg = float(app.average_process_usage)
+            peak = float(app.peak_process_usage)
+        except AttributeError as e:
+            raise RuntimeError(
+                "Live application does not expose process usage metrics: " + str(e)
+            )
+        return {
+            "average_process_usage": avg,
+            "peak_process_usage": peak,
+        }
+
+    def _validate_output_meters_params(self, params):
+        """Validate get_output_meters parameters before scheduling or reading anything."""
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+
+        duration_ms = params.get("duration_ms", 500)
+        if isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float)):
+            raise ValueError("duration_ms must be a number")
+        duration_val = float(duration_ms)
+        if math.isnan(duration_val) or math.isinf(duration_val):
+            raise ValueError("duration_ms must be a finite number")
+        if duration_val < METER_MIN_DURATION_MS or duration_val > METER_MAX_DURATION_MS:
+            raise ValueError(
+                "duration_ms must be between {0} and {1} (got {2})".format(
+                    METER_MIN_DURATION_MS, METER_MAX_DURATION_MS, duration_ms
+                )
+            )
+
+        raw_indices = params.get("track_indices", None)
+        if raw_indices is None:
+            return None, duration_val
+
+        if not isinstance(raw_indices, (list, tuple)):
+            raise ValueError("track_indices must be a list of track indices or null")
+        if len(raw_indices) == 0:
+            raise ValueError("track_indices must not be empty; omit it to sample all tracks")
+
+        seen = set()
+        unique_indices = []
+        for idx in raw_indices:
+            if isinstance(idx, bool) or not isinstance(idx, int):
+                raise ValueError("track_indices entries must be integers")
+            if idx < 0:
+                raise ValueError("track_indices entries must be >= 0 (got {0})".format(idx))
+            if idx not in seen:
+                seen.add(idx)
+                unique_indices.append(idx)
+
+        return unique_indices, duration_val
+
+    def _read_track_meter(self, track, has_audio_output):
+        """Read (left, right, level) meter values for one track."""
+        if not has_audio_output:
+            return 0.0, 0.0, 0.0
+        return (
+            float(track.output_meter_left),
+            float(track.output_meter_right),
+            float(track.output_meter_level),
+        )
+
+    def _get_output_meters_steps(self, track_indices, duration_ms):
+        """Sample track output meters over duration_ms without blocking Live's main thread.
+
+        A stepped handler (see _run_steps): validates track indices before
+        reading any meter, takes one sample per scheduled tick until the
+        window ends, and returns peak and average left/right/level values.
+        """
+        tracks = list(self._song.tracks)
+        if track_indices is None:
+            selected_tracks = list(enumerate(tracks))
+            selected_returns = list(enumerate(self._song.return_tracks))
+        else:
+            for idx in track_indices:
+                if idx < 0 or idx >= len(tracks):
+                    raise IndexError(
+                        "track_index {0} is out of range: the Set has {1} track(s) (1-{1})".format(
+                            idx + 1, len(tracks)
+                        )
+                    )
+            selected_tracks = [(idx, tracks[idx]) for idx in track_indices]
+            selected_returns = []
+
+        master = self._song.master_track
+
+        entries = []
+        for idx, track in selected_tracks:
+            entries.append({
+                "section": "tracks",
+                "track": track,
+                "meta": {
+                    "index": idx,
+                    "name": track.name,
+                    "kind": self._track_kind(track),
+                    "has_audio_output": bool(self._safe_attr(track, "has_audio_output", True)),
+                },
+            })
+        for idx, track in selected_returns:
+            entries.append({
+                "section": "return_tracks",
+                "track": track,
+                "meta": {
+                    "return_track": self._return_track_label(idx),
+                    "name": track.name,
+                    "has_audio_output": bool(self._safe_attr(track, "has_audio_output", True)),
+                },
+            })
+        if master is not None:
+            entries.append({
+                "section": "main",
+                "track": master,
+                "meta": {
+                    "name": master.name,
+                    "has_audio_output": bool(self._safe_attr(master, "has_audio_output", True)),
+                },
+            })
+
+        for entry in entries:
+            entry["peak"] = [0.0, 0.0, 0.0]
+            entry["sum"] = [0.0, 0.0, 0.0]
+
+        def take_sample():
+            for entry in entries:
+                left, right, level = self._read_track_meter(
+                    entry["track"], entry["meta"]["has_audio_output"]
+                )
+                peak = entry["peak"]
+                total = entry["sum"]
+                if left > peak[0]:
+                    peak[0] = left
+                if right > peak[1]:
+                    peak[1] = right
+                if level > peak[2]:
+                    peak[2] = level
+                total[0] += left
+                total[1] += right
+                total[2] += level
+
+        start = self._monotonic_time()
+        deadline = start + (duration_ms / 1000.0)
+        sample_count = 0
+
+        take_sample()
+        sample_count += 1
+
+        while self._monotonic_time() < deadline and sample_count < METER_MAX_SAMPLES:
+            yield
+            if not getattr(self, "running", True):
+                raise RuntimeError("Remote script disconnected during meter sampling")
+            take_sample()
+            sample_count += 1
+
+        elapsed_ms = round((self._monotonic_time() - start) * 1000.0, 1)
+
+        def build_row(entry):
+            row = dict(entry["meta"])
+            peak = entry["peak"]
+            total = entry["sum"]
+            row["peak"] = {
+                "left": peak[0],
+                "right": peak[1],
+                "level": peak[2],
+            }
+            row["average"] = {
+                "left": total[0] / sample_count,
+                "right": total[1] / sample_count,
+                "level": total[2] / sample_count,
+            }
+            return row
+
+        track_rows = [build_row(e) for e in entries if e["section"] == "tracks"]
+        return_rows = [build_row(e) for e in entries if e["section"] == "return_tracks"]
+        main_rows = [build_row(e) for e in entries if e["section"] == "main"]
+
+        return {
+            "duration_ms": duration_ms,
+            "elapsed_ms": elapsed_ms,
+            "sample_count": sample_count,
+            "is_playing": bool(self._song.is_playing),
+            "tracks": track_rows,
+            "return_tracks": return_rows,
+            "main": main_rows[0] if main_rows else None,
+        }

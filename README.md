@@ -32,6 +32,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
 * **Session and Transport Control:**
     * Start and stop playback.
     * Get session info, including tempo, time signature, and track count.
+    * Read Live's current audio CPU load (average and peak process usage) with `get_cpu_load`.
     * Manage scenes: create, delete, rename, and fire.
 
 * **Track Management:**
@@ -41,6 +42,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Address tracks by number, name, or return letter, with an `expect_name` guard so a write fails instead of hitting the wrong track.
     * Change several tracks' mute/solo/arm/input/monitoring in one validated batch, with a dry run.
     * Check what is armed and what would record before recording (`get_recording_status`), and list every track compactly (`list_tracks`).
+    * Sample track, return and Main output meters over a window (`get_output_meters`) to see which tracks are passing signal, returning peak and average levels in both dBFS and Live's raw 0-1 scale.
     * Manage track grouping and folding states.
 
 * **MIDI Clip and Note Manipulation:**
@@ -294,6 +296,16 @@ The Arrangement must show the clip: the Device View is hidden while the call run
 Live's script API has no Track Delay (probed on Live 12.4.16: neither `Track` nor `MixerDevice` has a delay attribute), so the tools drive the mixer's Track Delay field through macOS accessibility, after the same UI-state check as the other UI tools. The field is hidden until View > Mixer Controls > Track Options is on, and it can show milliseconds or samples (a per-track switch). The tools turn on only what is needed, switch a track that shows samples to milliseconds so a sample count is never read as milliseconds, and put the mixer, the section, the unit and the keyboard focus back afterwards, reading each back (`view`, `focus`, `clean` in the reply). The value is typed into the field with keystrokes (never the macOS pasteboard).
 
 The reply gives `delay_ms`, the value Live shows after the write, next to `requested_ms`. `ok` is true only when they agree within `tolerance_ms` (0.001 ms: Live keeps the value as a 32-bit float but its text shows two decimals), so a write Live clamped or ignored fails instead of passing. Track Delay is not applied to an individual-track export (`export_audio` with a track chosen): to hear or measure it, render the Main output.
+
+---
+
+## Output meters and CPU load
+
+`get_output_meters(track_indices=None, duration_ms=500)` samples Live's `output_meter_left`, `output_meter_right` and `output_meter_level` across scheduled Remote Script ticks over `duration_ms` (1 to 5000 ms) without blocking Live's main thread. Leave `track_indices` unset (`null`) to sample every session track, every return track and the Main track, or pass a list of 1-based session track numbers to sample those tracks plus Main. It works whether the transport is stopped or playing, so live input, monitoring or plug-in noise shows up even while stopped.
+
+Each track entry returns `peak` and `average` with Live's raw 0.0–1.0 values (`left`, `right`, `level`) alongside their dBFS equivalents (`left_db`, `right_db`, `level_db`, linearly mapped from Live's -70 dBFS to +6 dBFS meter scale; `null` when silent at 0.0). Tracks without audio output (such as empty MIDI tracks) report `has_audio_output: false` and `0.0` levels. `left` and `right` reflect live channel levels, while `level` reflects Live's combined `output_meter_level` (which holds recent peaks briefly after playback stops).
+
+`get_cpu_load()` returns Live's `average_process_usage` and `peak_process_usage` from `Application` (the same percentage scale Live's CPU meter displays; values above 100 indicate audio overload), letting you compare load before and after freezing tracks or switching plug-ins on and off.
 
 ---
 
