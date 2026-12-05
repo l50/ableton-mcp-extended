@@ -655,6 +655,22 @@ class TestPlacesAndRootsUriLoading:
         assert keys.clip_slots[0].clip is existing
         assert not keys.clip_slots[1].has_clip
 
+    @pytest.mark.parametrize("file_name", ["Riff.mid", "Bassline.midi"])
+    def test_midi_file_on_audio_track_refused_without_changing_live_state(self, file_name):
+        audio = make_audio_track("Guitar")
+        keys = make_midi_track("Keys")
+        script, browser, view = make_wired_script([keys, audio])
+        script._song.view.selected_track = keys
+        script._song.view.highlighted_clip_slot = keys.clip_slots[0]
+        before_tracks = list(script._song.tracks)
+        with pytest.raises(ValueError, match="onto audio track 'Guitar': choose a MIDI track"):
+            script._load_browser_item(1, CLIPS_URI + file_name)
+        assert script._song.tracks == before_tracks
+        assert script._song.view.selected_track is keys
+        assert script._song.view.highlighted_clip_slot is keys.clip_slots[0]
+        browser.load_item.assert_not_called()
+        view.show_view.assert_not_called()
+
     def test_clip_file_refused_before_loading_when_no_slot_is_empty(self):
         keys = make_midi_track("Keys")
         for i, slot in enumerate(keys.clip_slots):

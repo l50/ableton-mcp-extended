@@ -199,8 +199,9 @@ def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     MIDI files (.mid, .midi) and Live Clips (.alc) load with the highlighted or
     first empty Session clip slot on the track selected and never replace an
     existing clip; a track with no empty clip slot is refused before anything
-    changes, as are group and non-MIDI non-audio tracks for audio files. Live
-    may put a MIDI file or Live Clip on a new track instead of track_index; the
+    changes, as are group and non-MIDI non-audio tracks for audio files. MIDI
+    files requested on an audio track are refused before selection or loading;
+    choose a MIDI track. Live may put a MIDI file or Live Clip on a new track instead of track_index; the
     reply names the track that got the clip (1-based), the clip, and where it
     sits (Session slot or Arrangement bar), and an error says nothing was
     loaded when no clip appears. Audio files and items under

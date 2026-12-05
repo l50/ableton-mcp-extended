@@ -2275,6 +2275,7 @@ class AbletonMCP(ControlSurface):
         track's Arrangement, or on a new track; the result says which.
         """
         item_name = getattr(item, "name", "") or ""
+        track_name = track.name
         slot_index, slot = self._pick_empty_clip_slot(track, label, item_name)
         before_tracks = list(self._song.tracks)
         before_arrangement = self._track_arrangement_clips(track)
@@ -2285,7 +2286,7 @@ class AbletonMCP(ControlSurface):
             "loaded": True,
             "created": "clip",
             "item_name": item_name,
-            "track_name": track.name,
+            "track_name": track_name,
             "track_index": track_index,
             "uri": item_uri,
         }
@@ -2318,7 +2319,7 @@ class AbletonMCP(ControlSurface):
             )
         raise RuntimeError(
             "Nothing was loaded: Live did not place {0} '{1}' into clip slot {2} on "
-            "track '{3}' or on a new track".format(label, item_name, slot_index + 1, track.name)
+            "track '{3}' or on a new track".format(label, item_name, slot_index + 1, track_name)
         )
 
     def _simpler_holds_file(self, device, file_name):
@@ -2390,6 +2391,12 @@ class AbletonMCP(ControlSurface):
                 )
 
             kind = self._clip_file_kind(item)
+            if kind == "midi" and getattr(track, "has_audio_input", False) and not getattr(track, "has_midi_input", False):
+                raise ValueError(
+                    "Cannot load MIDI file '{0}' onto audio track '{1}': choose a MIDI track".format(
+                        item_name, track.name
+                    )
+                )
             if kind in ("midi", "live_clip"):
                 return self._load_clip_file(
                     app, track, track_index, item, item_uri, self._CLIP_FILE_LABELS[kind]
