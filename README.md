@@ -36,7 +36,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Manage scenes: create, delete, rename, and fire.
 
 * **Track Management:**
-    * Create, rename, select (`select_track`), and get detailed information for MIDI and audio tracks. `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change.
+    * Create, duplicate (`duplicate_track`), rename, select (`select_track`), and get detailed information for MIDI and audio tracks. `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change. See [Duplicating tracks](#duplicating-tracks).
     * Control track properties: volume, panning, mute, solo, and arm.
     * Set a track's input type/channel and monitoring (In/Auto/Off) by the names Live shows.
     * Address tracks by number, name, or return letter, with an `expect_name` guard so a write fails instead of hitting the wrong track.
@@ -241,7 +241,7 @@ Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time sele
 
 `get_ui_state` reports and never refuses. Its `safe_to_drive` is false, with the reasons in `unsafe_reasons`, in Key Map or MIDI Map mode, with any dialog open (the Export dialog, the Save panel, "Save changes?", the crash-recovery prompt and Live's other prompts), while playing or recording, with Computer MIDI Keyboard on, or when something could not be read. A value accessibility cannot tell apart is `null`, never a guess: for example `time_selection.present` is `null` while a view other than the Arrangement has focus. After a crash Live shows a "Report a Crash" help panel in its Learn View; that is a view, not a dialog, so `get_ui_state` reports it as `crash_report_panel: true` without treating the UI as unsafe.
 
-`export_audio`, `export_video`, `clear_selection`, `save_set`, `save_set_as`, the time-edit tools (`insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`), `delete_take_lane_clip`, `delete_take_lane`, `get_track_delay`, `set_track_delay`, `capture_device_window`, `freeze_tracks`, `unfreeze_tracks` and `set_track_automation` (and `get_track_automation` when it lists breakpoints) all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
+`export_audio`, `export_video`, `clear_selection`, `save_set`, `save_set_as`, the time-edit tools (`insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`), `delete_take_lane_clip`, `delete_take_lane`, `get_track_delay`, `set_track_delay`, `capture_device_window`, `freeze_tracks`, `unfreeze_tracks` and `set_track_automation` (and `get_track_automation` when it lists breakpoints, and `duplicate_track` with `clear_take_lanes`) all run this check first and refuse. The export tools never make a time selection or move the loop brace, so an export leaves the loop and the selection as it found them. After an export the Arrangement has no time selection (one that was already there is cleared with Playback > Move Insert Marker To Playhead) and the transport is as it was; the reply says so in `selection_cleared` and `transport_unchanged`, and a click that started playback is stopped. Clip and track selections are not cleared.
 
 `save_set` needs a Set that already has a file (use `save_set_as` for an untitled one), and Live only enables Save while the Set has unsaved changes. Live saves a never-saved Set into a `<name> Project` folder it creates, so `save_set_as` returns the real `path` and the `requested_path`.
 
@@ -294,6 +294,12 @@ track name, or is the track name followed by `, ` and a status such as `Frozen`,
 case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track named
 `Kick, Sub` is refused as ambiguous. Avoid
 renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
+
+## Duplicating tracks
+
+`duplicate_track(track_index, name=None, clear_clips=False, clear_take_lanes=False)` copies a session track immediately after its source and returns the new 1-based index. The copy is unarmed, unsoloed and unmuted. `clear_clips` removes arrangement clips (session clips remain); `clear_take_lanes` removes the copy's take lanes using the guarded macOS accessibility workflow described below. Duplicating and clearing clips work while Live plays; with `clear_take_lanes`, the tool first checks that Live's UI is safe to drive (not playing or recording, no Key Map or MIDI Map mode, no open dialog, accessibility permitted) and makes no copy if it is not. Group tracks are not supported. If a take-lane deletion fails, the reply identifies the already-created copy and the error; earlier deletions remain applied.
+
+---
 
 ## Take lanes (macOS)
 

@@ -4,10 +4,11 @@ import json
 
 from mcp.server.fastmcp import Context
 
-from MCP_Server import connection
+from MCP_Server import connection, live_take_lane_delete, live_ui_state
 from MCP_Server.conversions import to_zero_based
 from MCP_Server.tools.base import ableton_tool
 from MCP_Server.tools.recording import one_based_track_indices
+from MCP_Server.tools.ui_state import armed_tracks_reader
 
 # Live's fader taper, measured from Live 12's own readout: (normalized volume, dB).
 # Above 0.4 the taper is linear at 40 dB per unit; below it curves down to -inf.
@@ -116,6 +117,78 @@ def set_track_name(ctx: Context, track_index: int, name: str) -> str:
     ti = to_zero_based(track_index, "track_index")
     result = ableton.send_command("set_track_name", {"track_index": ti, "name": name})
     return f"Renamed track to: {result.get('name', name)}"
+
+
+@ableton_tool("duplicating track")
+def duplicate_track(
+    ctx: Context,
+    track_index: int,
+    name: str | None = None,
+    clear_clips: bool = False,
+    clear_take_lanes: bool = False,
+) -> str:
+    """Duplicate a session track immediately after the source and return its 1-based index.
+
+    Optionally rename the copy, delete its arrangement clips and/or remove its take
+    lanes. The copy is unarmed, unsoloed and unmuted. Group tracks are unsupported.
+    Duplicating and clearing clips work while Live plays. Removing take lanes uses the
+    guarded macOS accessibility workflow: when Live's UI is not safe to drive (playing,
+    recording, Key Map or MIDI Map mode, an open dialog, no accessibility permission)
+    nothing is duplicated. A take-lane deletion can still fail after the copy has been
+    created; the reply then identifies the copy and reports the failure. Session clips
+    are retained.
+    """
+    if isinstance(track_index, bool) or not isinstance(track_index, int):
+        raise ValueError("track_index must be a 1-based integer")
+    ti = to_zero_based(track_index, "track_index")
+    live = connection.get_ableton_connection()
+    if clear_take_lanes:
+        try:
+            live_ui_state.require_safe_to_drive(None, armed_tracks_reader)
+        except live_ui_state.UnsafeUIState as e:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "Live's UI is not safe to drive, so no copy "
+                    "was made: " + "; ".join(e.reasons),
+                }
+            )
+    result = live.send_command(
+        "duplicate_track",
+        {
+            "track_index": ti,
+            "name": name,
+            "clear_clips": clear_clips,
+        },
+    )
+    new_index = result["track_index"] + 1
+    if clear_take_lanes:
+        try:
+            while True:
+                lanes = live.send_command("get_take_lanes", {"track_index": new_index - 1})[
+                    "take_lanes"
+                ]
+                if not lanes:
+                    break
+                if lanes[0]["clips"]:
+                    reply = live_take_lane_delete.delete_take_lane_clip(
+                        new_index, 1, 1, live=live, armed_reader=armed_tracks_reader
+                    )
+                else:
+                    reply = live_take_lane_delete.delete_take_lane(
+                        new_index, 1, live=live, armed_reader=armed_tracks_reader
+                    )
+                if not reply.get("ok"):
+                    raise RuntimeError(reply.get("error", str(reply)))
+        except Exception as e:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "track_index": new_index,
+                    "error": f"Copy created, but clearing take lanes failed: {e}",
+                }
+            )
+    return json.dumps({"ok": True, "track_index": new_index, "name": result.get("name")})
 
 
 @ableton_tool("selecting track")

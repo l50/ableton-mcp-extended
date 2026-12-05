@@ -41,7 +41,7 @@ MAIN_THREAD_COMMANDS = (
     "set_arrangement_clip_end", "split_arrangement_clip",
     "set_device_parameter", "set_device_enabled",
     "delete_device", "navigate_preset",
-    "delete_track", "select_track",
+    "delete_track", "select_track", "duplicate_track",
     "set_track_volume", "set_track_panning",
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
@@ -504,6 +504,8 @@ class AbletonMCP(ControlSurface):
                         elif command_type == "delete_track":
                             ti = params.get("track_index", 0)
                             result = self._delete_track(ti)
+                        elif command_type == "duplicate_track":
+                            result = self._duplicate_track(params)
                         elif command_type == "select_track":
                             ti = params.get("track_index")
                             result = self._select_track(ti)
@@ -875,6 +877,42 @@ class AbletonMCP(ControlSurface):
         except Exception as e:
             self.log_message("Error getting selected track: " + str(e))
             raise
+
+    def _duplicate_track(self, params):
+        """Duplicate a session track and edit only the newly inserted copy."""
+        index = params.get("track_index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise ValueError("track_index must be an integer")
+        tracks = list(self._song.tracks)
+        if index < 0 or index >= len(tracks):
+            raise IndexError("track_index out of range")
+        source = tracks[index]
+        if self._safe_attr(source, "is_foldable", False):
+            raise ValueError("Duplicating group tracks is not supported")
+        name = params.get("name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError("name must be a string or null")
+        self._song.duplicate_track(index)
+        updated = list(self._song.tracks)
+        if (len(updated) != len(tracks) + 1 or
+                updated[:index + 1] != tracks[:index + 1] or
+                updated[index + 2:] != tracks[index + 1:] or
+                updated[index + 1] in tracks):
+            raise RuntimeError("Live did not insert one copy after the source; inspect the Set")
+        copy = updated[index + 1]
+        try:
+            if self._can_arm(copy):
+                copy.arm = False
+            copy.solo = False
+            copy.mute = False
+            if name is not None:
+                copy.name = name
+            if params.get("clear_clips", False):
+                for clip in list(copy.arrangement_clips):
+                    copy.delete_clip(clip)
+        except Exception as e:
+            raise RuntimeError("Copy created at track {0}, but setup failed: {1}".format(index + 2, e))
+        return {"track_index": index + 1, "name": copy.name}
 
     def _select_track(self, track_index):
         """Select a session track by 0-based index and read it back."""
