@@ -378,8 +378,7 @@ def list_set_tracks(ctx: Context, als_path: str) -> str:
 
     Parameters:
     - als_path: Browser path to the .als file (e.g. 'Places/My Project/Song.als'
-      or 'Current Project/Backup.als'). The .als extension may be omitted when
-      unambiguous.
+      or 'Current Project/Backup.als').
     """
     if not als_path or not als_path.strip():
         return "Error: als_path is required."
@@ -428,7 +427,8 @@ def load_set_track(
     Parameters:
     - als_path: Browser path to the source .als file (e.g. 'Places/My Project/Song.als'
       or 'Current Project/Other.als').
-    - track_name: Name of the track inside the source .als to import.
+    - track_name: Name of the track inside the source .als to import, exactly as
+      list_set_tracks returns it.
     - position: Optional 1-based track number where the imported track should
       be inserted (1 = first track; omit or None to append after the last track).
     """

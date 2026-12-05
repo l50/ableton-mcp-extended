@@ -164,7 +164,7 @@ class TestRemoteScriptSetTracksApiMode:
             Item("Iter Track", uri="als:iter:1", is_loadable=True),
             Item("Grooves", uri="als:iter:g", is_loadable=False),
         ]
-        res = script._get_set_tracks("Current Project/Draft")
+        res = script._get_set_tracks("Current Project/Draft.als")
         assert res["needs_ui"] is False
         assert [t["name"] for t in res["tracks"]] == ["Iter Track"]
 
@@ -195,14 +195,14 @@ class TestRemoteScriptSetTracksApiMode:
         with patch.object(connection, "get_ableton_connection", return_value=DirectConn()):
             listed = json.loads(
                 tools.browser.list_set_tracks(
-                    CTX, "Places/Northwind Sets/Horizon Project/Horizon Session"
+                    CTX, "Places/Northwind Sets/Horizon Project/Horizon Session.als"
                 )
             )
             loaded = json.loads(
                 tools.browser.load_set_track(
                     CTX,
                     "Places/Northwind Sets/Horizon Project/Horizon Session.als",
-                    "riff idea",
+                    "Riff Idea",
                     position=position,
                 )
             )
@@ -243,7 +243,7 @@ class TestRemoteScriptSetTracksApiMode:
                 },
             ),
             (
-                "Northwind Sets/Horizon Project/Horizon Session",
+                "Northwind Sets/Horizon Project/Horizon Session.als",
                 {
                     "sidebar_section": "places",
                     "sidebar_name": "Northwind Sets",
@@ -422,10 +422,17 @@ class TestRemoteScriptSetTracksApiMode:
             script._load_set_track(
                 {"als_path": "Current Project/Draft.als", "track_name": "Dup Track"}
             )
-        with pytest.raises(ValueError, match="Multiple tracks match 'FOLDEd'"):
+        with pytest.raises(ValueError, match="Track 'FOLDEd' not found"):
             script._load_set_track(
                 {"als_path": "Current Project/Draft.als", "track_name": "FOLDEd"}
             )
+        with pytest.raises(ValueError, match="Track 'riff idea' not found"):
+            script._load_set_track(
+                {"als_path": "Current Project/Draft.als", "track_name": "riff idea"}
+            )
+        with pytest.raises(ValueError, match="Path part 'Draft' not found"):
+            script._load_set_track({"als_path": "Current Project/Draft", "track_name": "Riff Idea"})
+        browser.load_item.assert_not_called()
         with pytest.raises(ValueError, match="Track 'Nope' not found"):
             script._load_set_track(
                 {"als_path": "Current Project/Draft.als", "track_name": "Nope"}
@@ -695,7 +702,7 @@ class TestBrowserUiFallback:
 
         res = live_set_tracks.load_set_track_via_ui(
             self.ALS_INFO,
-            "scratch chill riff",
+            "Scratch Chill Riff",
             position=position,
             live=live,
             driver=driver,
@@ -890,7 +897,7 @@ class TestBrowserUiFallback:
                 driver=FakeBrowserUIDriver(["Dup", "Dup"]),
                 armed_reader=lambda: [],
             )
-        with pytest.raises(live_set_tracks.SetTracksError, match="Multiple tracks match 'lead'"):
+        with pytest.raises(live_set_tracks.SetTracksError, match="Track 'lead' not found"):
             live_set_tracks.load_set_track_via_ui(
                 self.ALS_INFO,
                 "lead",

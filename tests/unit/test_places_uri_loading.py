@@ -401,6 +401,43 @@ class TestPlacesAndRootsUriLoading:
         with pytest.raises(ValueError, match="Cannot load audio file 'Chill Riff.wav' onto MIDI track"):
             script._load_browser_item(2, wav_uri)
 
+    def test_load_that_changes_no_device_is_not_reported_as_a_new_device(self):
+        wavetable_keys = make_midi_track(
+            "Wavetable Keys", (Device("Wavetable", "InstrumentVector", "Wavetable", device_type=1),)
+        )
+        fx_audio = make_audio_track("FX Audio")
+        fx_audio.devices = [
+            Device("Compressor", "Compressor2", "Compressor"),
+            Device("EQ Eight", "Eq8", "EQ Eight"),
+        ]
+        script, browser, _ = make_wired_script([wavetable_keys, fx_audio])
+        conn = wire_mcp_to_script(script)
+        browser.load_item.side_effect = lambda _item: None
+
+        with pytest.raises(ValueError, match="Cannot load audio file 'Chill Riff.wav' onto MIDI track"):
+            script._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
+
+        preset_uri = "userfolder:/music/Northwind%20Vault#Presets:Amber%20Lead.adv"
+        result = script._load_browser_item(1, preset_uri)
+        assert "created" not in result and "new_devices" not in result
+        assert result["devices_after"] == ["Compressor", "EQ Eight"]
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 2, preset_uri)
+        assert reply == (
+            f"Loaded instrument with URI '{preset_uri}' on track 2. Devices on track: Compressor, EQ Eight"
+        )
+
+    def test_audio_file_replacing_an_identical_simpler_is_reported_as_that_simpler(self):
+        simpler_keys = make_midi_track(
+            "Simpler Keys", (Device("Chill Riff", "OriginalSimpler", "Simpler", device_type=1),)
+        )
+        script, _, _ = make_wired_script([simpler_keys])
+
+        result = script._load_browser_item(0, "userfolder:/music/Northwind%20Vault#Riffs:Chill%20Riff.wav")
+
+        assert result["created"] == "device"
+        assert (result["device_name"], result["device_index"]) == ("Chill Riff", 0)
+
     @pytest.mark.parametrize(
         "browse_path,track_idx,expected_substring",
         [
@@ -688,7 +725,7 @@ class TestPlacesAndRootsUriLoading:
         ):
             assert tools.browser.load_instrument_or_effect(CTX, 1, uri) == expected
 
-    def test_places_uris_search_places_before_builtin_categories(self):
+    def test_places_uris_search_only_the_root_they_name(self):
         visited: list[str] = []
 
         class RecordingRoot(Item):
@@ -711,7 +748,11 @@ class TestPlacesAndRootsUriLoading:
             "query:CurrentProject#Samples:Recorded%20Take.wav",
         ):
             assert script._find_browser_item_by_uri(browser, uri).uri == uri
-        assert not {"Instruments", "Audio Effects", "Drums"} & set(visited)
+        assert not {"Instruments", "Audio Effects", "Drums", "User Library"} & set(visited)
+
+        assert script._find_browser_item_by_uri(browser, "userfolder:/elsewhere#Ghost.wav") is None
+        assert script._find_browser_item_by_uri(browser, "query:LivePacks#Core:Missing.adg") is None
+        assert not {"Instruments", "Audio Effects", "Drums", "User Library"} & set(visited)
 
         visited.clear()
         found = script._find_browser_item_by_uri(browser, "query:Synths#Operator")

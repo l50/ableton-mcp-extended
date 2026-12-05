@@ -583,15 +583,18 @@ function stCopyAndPasteTrack(p, cmd) {
   function focusedHeader() {
     var f = safe(function () { return p.attributes.byName('AXFocusedUIElement').value(); }, null);
     if (!f) return null;
+    var pos = safe(function () { return f.position(); }, null);
+    var name = String(uiName(f) || '');
     return {
       role: uiRole(f),
       desc: uiDesc(f),
-      name: String(uiName(f) || '')
+      name: name,
+      key: name + '@' + (pos ? String(pos) : '')
     };
   }
 
   // Move up in Session View from clip slot to Track Header.
-  for (var up = 0; up < 15; up++) {
+  for (var up = 0; up < 200; up++) {
     var fh = focusedHeader();
     if (fh && fh.desc === 'Track Header') break;
     SE.keyCode(126);
@@ -610,13 +613,13 @@ function stCopyAndPasteTrack(p, cmd) {
     for (var left = 0; left < 150; left++) {
       var lh = focusedHeader();
       if (!lh || lh.desc !== 'Track Header') break;
-      if (left > 0 && lh.name === prevHdr) {
+      if (left > 0 && lh.key === prevHdr) {
         hdrStag++;
         if (hdrStag >= 2) break;
       } else {
         hdrStag = 0;
       }
-      prevHdr = lh.name;
+      prevHdr = lh.key;
       SE.keyCode(123);
       delay(0.025);
     }
@@ -626,13 +629,13 @@ function stCopyAndPasteTrack(p, cmd) {
       var rh = focusedHeader();
       if (!rh || rh.desc !== 'Track Header') break;
       if (rh.name === cmd.sentinel_name) break;
-      if (right > 0 && rh.name === prevHdr) {
+      if (right > 0 && rh.key === prevHdr) {
         hdrStag++;
         if (hdrStag >= 2) break;
       } else {
         hdrStag = 0;
       }
-      prevHdr = rh.name;
+      prevHdr = rh.key;
       SE.keyCode(124);
       delay(0.03);
     }
@@ -766,13 +769,6 @@ def _match_track_row(tracks: list[str], track_name: str, als_name: str) -> tuple
         return exact[0]
     if len(exact) > 1:
         raise SetTracksError(f"Multiple tracks are named '{wanted}' in '{als_name}'")
-    lowered = wanted.lower()
-    folded = [(i, name) for i, name in enumerate(tracks) if name.strip().lower() == lowered]
-    if len(folded) == 1:
-        return folded[0]
-    if len(folded) > 1:
-        names = ", ".join(name for _, name in folded)
-        raise SetTracksError(f"Multiple tracks match '{wanted}' in '{als_name}': {names}")
     available = ", ".join(tracks) if tracks else "none"
     raise SetTracksError(
         f"Track '{wanted}' not found in '{als_name}'. Available tracks: {available}"

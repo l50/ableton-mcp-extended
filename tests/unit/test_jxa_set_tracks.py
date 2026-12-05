@@ -60,6 +60,8 @@ var activeArea = 'arrangement'; // 'sidebar', 'content', 'session_headers', 'arr
 var headerNames = WORLD.track_headers || ['1-MIDI', 'mcp-import-abcd1234', 'A-Reverb', 'Main'];
 var selectedHeaderIdx = WORLD.initial_header_idx || 0;
 var inSessionClipGrid = true;
+var sessionSceneRow = WORLD.session_scene_row || 0;
+var clipGridRow = sessionSceneRow;
 
 function currentSidebarKey() {
   var item = sidebarRowsData[selectedSidebarIdx];
@@ -268,10 +270,12 @@ function focusedElement() {
       };
     }
     var hname = headerNames[selectedHeaderIdx] || '';
+    var hpos = [100 + selectedHeaderIdx * 80, 40];
     return {
       role: function () { return 'AXRow'; },
       description: function () { return 'Track Header'; },
-      name: function () { return hname; }
+      name: function () { return hname; },
+      position: function () { return hpos; }
     };
   }
   return null;
@@ -331,6 +335,7 @@ var menusState = {
       click: function () {
         activeArea = 'session_headers';
         inSessionClipGrid = true;
+        clipGridRow = sessionSceneRow;
         CLICKED_MENUS.push('Navigate > Session View');
       }
     },
@@ -425,7 +430,8 @@ var FAKE_SE = {
       }
     } else if (activeArea === 'session_headers') {
       if (code === 126) {
-        inSessionClipGrid = false;
+        if (clipGridRow > 0) clipGridRow--;
+        else inSessionClipGrid = false;
       } else if (code === 123) {
         if (!inSessionClipGrid && selectedHeaderIdx > 0) selectedHeaderIdx--;
       } else if (code === 124) {
@@ -598,6 +604,50 @@ class TestSetTracksJxaUnderNode:
         proj_node = out["contentBySidebar"]["places_samples"][0]
         assert proj_node["disclosing"] is False
         assert proj_node["children"][0]["disclosing"] is False
+
+    @pytest.mark.parametrize(
+        "track_headers,initial_header_idx,session_scene_row",
+        [
+            (["Vox", "Vox", "Vox", "mcp-import-deadbeef", "Main"], 4, 0),
+            (["1-MIDI", "Drums", "mcp-import-deadbeef", "A-Reverb", "Main"], 0, 40),
+        ],
+        ids=["same-named-headers-before-sentinel", "selection-on-scene-41"],
+    )
+    def test_paste_reaches_sentinel_header(
+        self, track_headers: list[str], initial_header_idx: int, session_scene_row: int
+    ):
+        out = run_jxa_in_node(
+            standard_world(
+                track_headers=track_headers,
+                initial_header_idx=initial_header_idx,
+                session_scene_row=session_scene_row,
+            ),
+            [
+                {
+                    "op": "st_expand_als",
+                    "bring_to_front": True,
+                    "sidebar_section": "places",
+                    "sidebar_name": "Archive",
+                    "sidebar_occurrence": 1,
+                    "content_path": ["Second.als"],
+                },
+                {
+                    "op": "st_copy_paste",
+                    "bring_to_front": True,
+                    "als_level": 0,
+                    "als_name": "Second.als",
+                    "track_row_index": 0,
+                    "track_name": "Lead Hook",
+                    "sentinel_name": "mcp-import-deadbeef",
+                },
+            ],
+        )
+        assert out["results"][1] == {
+            "ok": True,
+            "copied": "Lead Hook",
+            "pasted_before": "mcp-import-deadbeef",
+        }
+        assert out["pastedOn"] == "mcp-import-deadbeef"
 
     def test_selects_second_duplicate_places_folder_by_occurrence(self):
         out = run_jxa_in_node(

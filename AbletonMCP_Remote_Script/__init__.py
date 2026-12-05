@@ -2351,7 +2351,10 @@ class AbletonMCP(ControlSurface):
                 self._song.view.selected_track = track
                 self._load_with_session_view(app, item)
                 after_ids = self._device_ids(track)
-                added = self._added_device_indices(before_ids, after_ids)
+                if after_ids != before_ids:
+                    added = self._added_device_indices(before_ids, after_ids)
+                else:
+                    added = [i for i, (_, cls) in enumerate(after_ids) if cls == "OriginalSimpler"][:1]
                 if not after_ids or not added:
                     raise ValueError(
                         "Cannot load audio file '{0}' onto MIDI track '{1}': "
@@ -2385,9 +2388,9 @@ class AbletonMCP(ControlSurface):
             }
             after_ids = self._device_ids(track)
             if after_ids:
-                added = self._added_device_indices(before_ids, after_ids)
                 result["devices_after"] = [name for name, _ in after_ids]
-                if added:
+                if after_ids != before_ids:
+                    added = self._added_device_indices(before_ids, after_ids)
                     result["created"] = "device"
                     result["device_name"] = after_ids[added[0]][0]
                     result["device_index"] = added[0]
@@ -2410,8 +2413,12 @@ class AbletonMCP(ControlSurface):
     }
     # How many sibling names an error lists.
     _BROWSER_LISTING_LIMIT = 10
-    # query: URI prefixes Live uses for items under Places roots rather than built-in categories.
-    _PLACES_QUERY_URI_PREFIXES = ("query:UserLibrary", "query:CurrentProject", "query:LivePacks")
+    # query: URI prefixes Live uses for items under a Places root, with that root's name.
+    _PLACES_QUERY_URI_ROOTS = (
+        ("query:UserLibrary", "user library"),
+        ("query:CurrentProject", "current project"),
+        ("query:LivePacks", "packs"),
+    )
 
     def _without_device_extension(self, name):
         """A browser name, lower-cased, without a device file extension."""
@@ -2654,7 +2661,21 @@ class AbletonMCP(ControlSurface):
         return any(attr in names for attr in self._BROWSER_ROOT_NAMES.values())
 
     def _browser_uri_roots(self, browser, uri):
-        """Browser roots searched for a URI; Places roots and folders come first unless it names a built-in category."""
+        """Browser roots searched for a URI.
+
+        A userfolder: URI searches only the Places folders whose URI begins it,
+        and a User Library, Current Project or Packs query: URI only that root.
+        Other URIs search built-in categories, Places, then other browser roots.
+        """
+        uri_text = str(uri or "")
+        if uri_text.startswith("userfolder:"):
+            folders = [folder for folder, _ in self._browser_user_folders(browser)]
+            return [f for f in folders if getattr(f, "uri", None) and uri_text.startswith(f.uri)]
+        for prefix, root_name in self._PLACES_QUERY_URI_ROOTS:
+            if uri_text.startswith(prefix):
+                item, _ = self._resolve_places_root_attr(browser, root_name)
+                return [item] if item is not None else []
+
         builtin = []
         places = []
         others = []
@@ -2697,10 +2718,7 @@ class AbletonMCP(ControlSurface):
             ):
                 add(others, candidate)
 
-        uri_text = str(uri or "")
-        if uri_text.startswith("query:") and not uri_text.startswith(self._PLACES_QUERY_URI_PREFIXES):
-            return builtin + places + others
-        return places + builtin + others
+        return builtin + places + others
 
     def _find_browser_item_by_uri(self, browser_or_item, uri, max_depth=10, current_depth=0):
         """Find a browser item by its URI across categories, Places roots and Places folders."""
@@ -2804,8 +2822,7 @@ class AbletonMCP(ControlSurface):
 
         current_item = root_item
         content_path = []
-        for idx, part in enumerate(remaining_parts):
-            is_last = idx == len(remaining_parts) - 1
+        for part in remaining_parts:
             if not hasattr(current_item, "children"):
                 raise ValueError(
                     "Item '{0}' has no children".format(getattr(current_item, "name", part))
@@ -2818,13 +2835,6 @@ class AbletonMCP(ControlSurface):
                 if cname.lower() == wanted:
                     match = child
                     break
-            if match is None and is_last and not wanted.endswith(".als"):
-                wanted_als = wanted + ".als"
-                for child in children:
-                    cname = (getattr(child, "name", "") or "").strip()
-                    if cname.lower() == wanted_als:
-                        match = child
-                        break
             if match is None:
                 raise ValueError(
                     "Path part '{0}' not found in '{1}'. It holds: {2}".format(
@@ -2871,19 +2881,6 @@ class AbletonMCP(ControlSurface):
         if len(exact) > 1:
             raise ValueError(
                 "Multiple tracks named '{0}' in '{1}'".format(wanted, als_name)
-            )
-        lowered = wanted.lower()
-        folded = [
-            it for it in track_items
-            if (getattr(it, "name", "") or "").strip().lower() == lowered
-        ]
-        if len(folded) == 1:
-            return folded[0]
-        if len(folded) > 1:
-            raise ValueError(
-                "Multiple tracks match '{0}' in '{1}': {2}".format(
-                    wanted, als_name, ", ".join(getattr(it, "name", "") for it in folded)
-                )
             )
         available = ", ".join(getattr(it, "name", "") for it in track_items) or "none"
         raise ValueError(
