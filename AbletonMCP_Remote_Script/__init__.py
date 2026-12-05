@@ -47,6 +47,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
     "set_take_lane_name",
+    "load_set_track",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -375,6 +376,8 @@ class AbletonMCP(ControlSurface):
                             track_index = params.get("track_index", 0)
                             path = params.get("path", "")
                             result = self._load_device_from_path(track_index, path)
+                        elif command_type == "load_set_track":
+                            result = self._load_set_track(params)
                         elif command_type == "set_song_time":
                             time_val = params.get("time", 0.0)
                             result = self._set_song_time(time_val)
@@ -582,6 +585,9 @@ class AbletonMCP(ControlSurface):
             elif command_type == "get_browser_items_at_path":
                 path = params.get("path", "")
                 response["result"] = self.get_browser_items_at_path(path)
+            elif command_type == "get_set_tracks":
+                als_path = params.get("als_path", "")
+                response["result"] = self._get_set_tracks(als_path)
             elif command_type == "get_arrangement_info":
                 track_index = params.get("track_index", -1)
                 response["result"] = self._get_arrangement_info(track_index)
@@ -2166,35 +2172,245 @@ class AbletonMCP(ControlSurface):
     
     
     
+    # Built-in browser category attribute names, searched first on URI lookup.
+    _BUILTIN_BROWSER_CATEGORIES = (
+        "instruments",
+        "sounds",
+        "drums",
+        "audio_effects",
+        "midi_effects",
+        "plugins",
+    )
+    # Audio file extensions Live's browser marks loadable.
+    _AUDIO_FILE_EXTENSIONS = (
+        ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg",
+        ".m4a", ".aac", ".caf", ".rex", ".rx2", ".sd2",
+    )
+    # Built-in entries under Places in Live's Browser Sidebar, before user folders.
+    _PLACES_SIDEBAR_BUILTINS = (
+        "packs", "splice", "cloud", "push", "user library", "current project",
+    )
+    _PLACES_ROOT_SIDEBAR_LABELS = {
+        "user_library": "User Library",
+        "current_project": "Current Project",
+        "packs": "Packs",
+    }
+
+    _MIDI_CLIP_FILE_EXTENSIONS = (".mid", ".midi")
+    _LIVE_CLIP_FILE_EXTENSIONS = (".alc",)
+    # Per clip file kind: the name used in replies and the tracks it needs.
+    _CLIP_FILE_KINDS = {
+        "audio": ("audio file", "an audio or MIDI track"),
+        "midi": ("MIDI file", "a MIDI track"),
+        "live_clip": ("Live Clip", "an audio or MIDI track"),
+    }
+
+    def _clip_file_kind(self, item):
+        """'audio', 'midi' or 'live_clip' for an audio, MIDI or Live Clip file item, else None."""
+        if getattr(item, "is_device", False):
+            return None
+        name = (getattr(item, "name", "") or "").strip().lower()
+        if name.endswith(self._AUDIO_FILE_EXTENSIONS):
+            return "audio"
+        if name.endswith(self._MIDI_CLIP_FILE_EXTENSIONS):
+            return "midi"
+        if name.endswith(self._LIVE_CLIP_FILE_EXTENSIONS):
+            return "live_clip"
+        return None
+
+    def _pick_empty_clip_slot(self, track, label, item_name):
+        """Return (slot_index, slot) of an empty Session clip slot on *track*, or raise."""
+        clip_slots = list(getattr(track, "clip_slots", None) or [])
+        if not clip_slots:
+            raise ValueError(
+                "Cannot load {0} '{1}' onto track '{2}': "
+                "the track has no session clip slots".format(label, item_name, track.name)
+            )
+        highlighted = getattr(self._song.view, "highlighted_clip_slot", None)
+        if highlighted is not None and not getattr(highlighted, "has_clip", False):
+            for idx, slot in enumerate(clip_slots):
+                if slot is highlighted or slot == highlighted:
+                    return idx, slot
+        for idx, slot in enumerate(clip_slots):
+            if not getattr(slot, "has_clip", False):
+                return idx, slot
+        raise ValueError(
+            "Cannot load {0} '{1}' onto track '{2}': "
+            "no empty session clip slot is available".format(label, item_name, track.name)
+        )
+
+    def _load_clip_file_into_empty_slot(self, app, track, track_index, item, item_uri, label):
+        """Load a clip-making file into an empty Session slot on *track* and verify the clip."""
+        item_name = getattr(item, "name", "") or ""
+        slot_index, slot = self._pick_empty_clip_slot(track, label, item_name)
+        self._song.view.selected_track = track
+        self._song.view.highlighted_clip_slot = slot
+        self._load_with_session_view(app, item)
+        if not getattr(slot, "has_clip", False):
+            raise RuntimeError(
+                "Live could not place {0} '{1}' into clip slot {2} on track '{3}'".format(
+                    label, item_name, slot_index + 1, track.name
+                )
+            )
+        clip = slot.clip
+        result = {
+            "loaded": True,
+            "created": "clip",
+            "item_name": item_name,
+            "clip_name": getattr(clip, "name", None) or item_name,
+            "clip_slot": slot_index,
+            "track_name": track.name,
+            "track_index": track_index,
+            "uri": item_uri,
+        }
+        if getattr(clip, "is_audio_clip", False):
+            result["file_path"] = getattr(clip, "file_path", None)
+        return result
+
+    def _simpler_holds_file(self, device, file_name):
+        """Whether *device* is a Simpler holding the audio file named *file_name*."""
+        if getattr(device, "class_name", None) != "OriginalSimpler":
+            return False
+        sample_path = getattr(getattr(device, "sample", None), "file_path", None)
+        if sample_path:
+            return str(sample_path).replace("\\", "/").rsplit("/", 1)[-1] == file_name
+        return getattr(device, "name", None) == file_name.rsplit(".", 1)[0]
+
+    def _load_with_session_view(self, app, item):
+        """Run browser.load_item(item) with Session view active so clip/Simpler drops take."""
+        app_view = getattr(app, "view", None)
+        restore_arranger = False
+        if app_view is not None and hasattr(app_view, "is_view_visible") and hasattr(app_view, "show_view"):
+            try:
+                if app_view.is_view_visible("Arranger"):
+                    app_view.show_view("Session")
+                    restore_arranger = True
+            except Exception as e:
+                self.log_message("Could not switch view before load_item: {0}".format(str(e)))
+        try:
+            app.browser.load_item(item)
+        finally:
+            if restore_arranger:
+                try:
+                    app_view.show_view("Arranger")
+                except Exception as e:
+                    self.log_message("Could not restore Arranger view after load_item: {0}".format(str(e)))
+
     def _load_browser_item(self, track_index, item_uri):
-        """Load a browser item onto a track by its URI"""
+        """Load a browser item onto a track by its URI.
+
+        Audio files on audio tracks go into an empty Session clip slot; audio
+        files on MIDI tracks load as Simpler. MIDI files and Live Clips are
+        refused because Live cannot reliably target the requested clip slot.
+        """
         try:
             if track_index < 0 or track_index >= len(self._song.tracks):
                 raise IndexError("Track index out of range")
-            
+
             track = self._song.tracks[track_index]
-            
-            # Access the application's browser instance instead of creating a new one
+
             app = self.application()
-            
-            # Find the browser item by URI
+            if not app:
+                raise RuntimeError("Could not access Live application")
+            if not getattr(app, "browser", None):
+                raise RuntimeError("Browser is not available in the Live application")
+
             item = self._find_browser_item_by_uri(app.browser, item_uri)
-            
             if not item:
                 raise ValueError("Browser item with URI '{0}' not found".format(item_uri))
-            
-            # Select the track
+
+            item_name = getattr(item, "name", "") or ""
+            if item_name.strip().lower().endswith(".als"):
+                raise ValueError(
+                    "'{0}' is a Live Set (.als); use list_set_tracks and load_set_track "
+                    "to import a track from it".format(item_name)
+                )
+            if getattr(item, "is_folder", False) or not getattr(item, "is_loadable", True):
+                raise ValueError(
+                    "Browser item '{0}' is {1} and cannot be loaded".format(
+                        item_name,
+                        "a folder" if getattr(item, "is_folder", False) else "not loadable",
+                    )
+                )
+
+            kind = self._clip_file_kind(item)
+            if kind in ("midi", "live_clip"):
+                raise ValueError(
+                    "Cannot load '{0}': Live's browser API cannot reliably place MIDI files "
+                    "or Live Clips in the requested Session clip slot".format(item_name)
+                )
+            if kind is not None:
+                label, needs = self._CLIP_FILE_KINDS[kind]
+                is_group = bool(getattr(track, "is_foldable", False))
+                has_audio = bool(getattr(track, "has_audio_input", False)) and not is_group
+                has_midi = bool(getattr(track, "has_midi_input", False)) and not is_group
+                allowed = (has_midi and not has_audio) if kind == "midi" else (has_audio or has_midi)
+                if not allowed:
+                    track_kind = "group" if is_group else ("audio" if has_audio else "non-MIDI, non-audio")
+                    raise ValueError(
+                        "Cannot load {0} '{1}' onto {2} track '{3}': {0}s need {4}".format(
+                            label, item_name, track_kind, track.name, needs
+                        )
+                    )
+                if kind != "audio" or has_audio:
+                    result = self._load_clip_file_into_empty_slot(
+                        app, track, track_index, item, item_uri, label
+                    )
+                    if kind == "audio":
+                        result["is_audio_file"] = True
+                    return result
+
+                before_ids = self._device_ids(track)
+                self._song.view.selected_track = track
+                self._load_with_session_view(app, item)
+                after_ids = self._device_ids(track)
+                if after_ids != before_ids:
+                    added = self._added_device_indices(before_ids, after_ids)
+                else:
+                    added = [
+                        i for i, device in enumerate(track.devices)
+                        if self._simpler_holds_file(device, item_name)
+                    ][:1]
+                if not after_ids or not added:
+                    raise ValueError(
+                        "Cannot load audio file '{0}' onto MIDI track '{1}': "
+                        "Live's API did not place a clip or device on the track".format(
+                            item_name, track.name
+                        )
+                    )
+                return {
+                    "loaded": True,
+                    "is_audio_file": True,
+                    "created": "device",
+                    "item_name": item_name,
+                    "device_name": after_ids[added[0]][0],
+                    "device_index": added[0],
+                    "new_devices": [after_ids[i][0] for i in added],
+                    "devices_after": [name for name, _ in after_ids],
+                    "track_name": track.name,
+                    "track_index": track_index,
+                    "uri": item_uri,
+                }
+
+            before_ids = self._device_ids(track)
             self._song.view.selected_track = track
-            
-            # Load the item
             app.browser.load_item(item)
-            
+
             result = {
                 "loaded": True,
                 "item_name": item.name,
                 "track_name": track.name,
                 "uri": item_uri
             }
+            after_ids = self._device_ids(track)
+            if after_ids:
+                result["devices_after"] = [name for name, _ in after_ids]
+                if after_ids != before_ids:
+                    added = self._added_device_indices(before_ids, after_ids)
+                    result["created"] = "device"
+                    result["device_name"] = after_ids[added[0]][0]
+                    result["device_index"] = added[0]
+                    result["new_devices"] = [after_ids[i][0] for i in added]
             return result
         except Exception as e:
             self.log_message("Error loading browser item: {0}".format(str(e)))
@@ -2213,6 +2429,12 @@ class AbletonMCP(ControlSurface):
     }
     # How many sibling names an error lists.
     _BROWSER_LISTING_LIMIT = 10
+    # query: URI prefixes Live uses for items under a Places root, with that root's name.
+    _PLACES_QUERY_URI_ROOTS = (
+        ("query:UserLibrary", "user library"),
+        ("query:CurrentProject", "current project"),
+        ("query:LivePacks", "packs"),
+    )
 
     def _without_device_extension(self, name):
         """A browser name, lower-cased, without a device file extension."""
@@ -2447,47 +2669,407 @@ class AbletonMCP(ControlSurface):
             self.log_message(traceback.format_exc())
             raise
 
+    def _is_browser_object(self, obj):
+        """Whether *obj* is Live's root Browser container rather than a BrowserItem."""
+        names = set(dir(obj))
+        if "instruments" in names or "user_folders" in names:
+            return True
+        return any(attr in names for attr in self._BROWSER_ROOT_NAMES.values())
+
+    def _browser_uri_roots(self, browser, uri):
+        """Browser roots searched for a URI.
+
+        The roots the URI names come first: for a userfolder: URI the Places
+        folders whose URI begins it, and for a User Library, Current Project or
+        Packs query: URI that root. Built-in categories, Places, then other
+        browser roots follow.
+        """
+        named = []
+        builtin = []
+        places = []
+        others = []
+        seen_ids = set()
+
+        def add(group, item):
+            if item is not None and id(item) not in seen_ids:
+                seen_ids.add(id(item))
+                group.append(item)
+
+        places_roots = {
+            root_name: self._resolve_places_root_attr(browser, root_name)[0]
+            for root_name in ("user library", "current project", "packs")
+        }
+        folders = [folder for folder, _ in self._browser_user_folders(browser)]
+
+        uri_text = str(uri or "")
+        if uri_text.startswith("userfolder:"):
+            for folder in folders:
+                folder_uri = getattr(folder, "uri", None)
+                if folder_uri and uri_text.startswith(folder_uri):
+                    add(named, folder)
+        for prefix, root_name in self._PLACES_QUERY_URI_ROOTS:
+            if uri_text.startswith(prefix):
+                add(named, places_roots[root_name])
+
+        for attr in self._BUILTIN_BROWSER_CATEGORIES:
+            try:
+                add(builtin, getattr(browser, attr, None))
+            except Exception as e:
+                self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
+
+        ordered_places = (
+            [places_roots["user library"], places_roots["current project"]]
+            + folders
+            + [places_roots["packs"]]
+        )
+        for item in ordered_places:
+            add(places, item)
+
+        skip = (
+            set(self._BUILTIN_BROWSER_CATEGORIES)
+            | set(self._BROWSER_ROOT_NAMES.values())
+            | {"user_folders"}
+        )
+        for attr in [a for a in dir(browser) if not a.startswith("_") and a not in skip]:
+            try:
+                candidate = getattr(browser, attr, None)
+            except Exception as e:
+                self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
+                continue
+            if candidate is not None and not callable(candidate) and (
+                hasattr(candidate, "children") or hasattr(candidate, "uri")
+            ):
+                add(others, candidate)
+
+        return named + builtin + places + others
+
     def _find_browser_item_by_uri(self, browser_or_item, uri, max_depth=10, current_depth=0):
-        """Find a browser item by its URI"""
+        """Find a browser item by its URI across categories, Places roots and Places folders."""
+        if not uri or browser_or_item is None:
+            return None
         try:
-            # Check if this is the item we're looking for
-            if hasattr(browser_or_item, 'uri') and browser_or_item.uri == uri:
+            is_root_browser = current_depth == 0 and self._is_browser_object(browser_or_item)
+            if not is_root_browser and hasattr(browser_or_item, 'uri') and browser_or_item.uri == uri:
                 return browser_or_item
-            
-            # Stop recursion if we've reached max depth
+
             if current_depth >= max_depth:
                 return None
-            
-            # Check if this is a browser with root categories
-            if hasattr(browser_or_item, 'instruments'):
-                # Check all main categories
-                categories = [
-                    browser_or_item.instruments,
-                    browser_or_item.sounds,
-                    browser_or_item.drums,
-                    browser_or_item.audio_effects,
-                    browser_or_item.midi_effects,
-                    browser_or_item.plugins,
-                ]
-                
-                for category in categories:
+
+            if is_root_browser:
+                for category in self._browser_uri_roots(browser_or_item, uri):
                     item = self._find_browser_item_by_uri(category, uri, max_depth, current_depth + 1)
                     if item:
                         return item
-                
                 return None
-            
-            # Check if this item has children
+
             if hasattr(browser_or_item, 'children') and browser_or_item.children:
                 for child in browser_or_item.children:
                     item = self._find_browser_item_by_uri(child, uri, max_depth, current_depth + 1)
                     if item:
                         return item
-            
+
             return None
         except Exception as e:
             self.log_message("Error finding browser item by URI: {0}".format(str(e)))
             return None
+
+    # Listing and importing tracks from another Live Set (.als)
+
+    def _same_browser_item(self, a, b):
+        """Whether *a* and *b* refer to the same BrowserItem across Boost.Python wrappers."""
+        if a is b:
+            return True
+        try:
+            if a == b:
+                return True
+        except Exception:
+            pass
+        uri_a = getattr(a, "uri", None)
+        uri_b = getattr(b, "uri", None)
+        return bool(uri_a and uri_b and uri_a == uri_b)
+
+    def _places_sidebar_target(self, browser, target_folder):
+        """Return (section, sidebar_name, occurrence) for a user-added Places folder."""
+        raw_name = (getattr(target_folder, "name", "") or "").strip()
+        wanted = raw_name.lower()
+        occurrence = 1 if wanted in self._PLACES_SIDEBAR_BUILTINS else 0
+        for folder, folder_name in self._browser_user_folders(browser):
+            if self._same_browser_item(folder, target_folder):
+                break
+            if folder_name.strip().lower() == wanted:
+                occurrence += 1
+        return "places", raw_name, occurrence
+
+    def _resolve_set_als(self, browser, als_path):
+        """Resolve *als_path* to (als_item, browser_target) using the Places path helpers."""
+        parts = self._split_browser_path(als_path)
+        if not parts:
+            raise ValueError("als_path is empty")
+        if any(part in (".", "..") for part in parts):
+            raise ValueError("als_path must not contain '.' or '..': {0}".format(als_path))
+
+        browser_attrs = [attr for attr in dir(browser) if not attr.startswith("_")]
+        if len(parts) > 1 and parts[0].lower() == "places":
+            root_item, label = self._resolve_places_listing_folder(browser, parts[1])
+            if root_item is None:
+                raise ValueError("Unknown or unavailable category: Places/{0}".format(parts[1]))
+            remaining_parts = parts[2:]
+            section, sidebar_name, occurrence = self._places_sidebar_target(browser, root_item)
+        else:
+            places_root, places_attr = self._resolve_places_root_attr(browser, parts[0])
+            if places_root is not None:
+                root_item = places_root
+                remaining_parts = parts[1:]
+                section = "places"
+                sidebar_name = self._PLACES_ROOT_SIDEBAR_LABELS[places_attr]
+                occurrence = 0
+            else:
+                root_item, resolved_root = self._resolve_browser_root_category(
+                    browser, parts[0], browser_attrs
+                )
+                if root_item is None:
+                    raise ValueError("Unknown or unavailable category: {0}".format(resolved_root))
+                remaining_parts = parts[1:]
+                if any(
+                    self._same_browser_item(f, root_item)
+                    for f, _ in self._browser_user_folders(browser)
+                ):
+                    section, sidebar_name, occurrence = self._places_sidebar_target(browser, root_item)
+                else:
+                    section = "library"
+                    sidebar_name = getattr(root_item, "name", None) or resolved_root
+                    occurrence = 0
+
+        if not remaining_parts:
+            raise ValueError("'{0}' is a browser location, not a Live Set (.als)".format(als_path))
+
+        current_item = root_item
+        content_path = []
+        for part in remaining_parts:
+            if not hasattr(current_item, "children"):
+                raise ValueError(
+                    "Item '{0}' has no children".format(getattr(current_item, "name", part))
+                )
+            children = list(current_item.children)
+            wanted = part.strip().lower()
+            match = None
+            for child in children:
+                cname = (getattr(child, "name", "") or "").strip()
+                if cname.lower() == wanted:
+                    match = child
+                    break
+            if match is None:
+                raise ValueError(
+                    "Path part '{0}' not found in '{1}'. It holds: {2}".format(
+                        part,
+                        getattr(current_item, "name", ""),
+                        self._describe_browser_children(current_item),
+                    )
+                )
+            current_item = match
+            content_path.append(current_item.name)
+
+        als_name = (getattr(current_item, "name", "") or "").strip()
+        if not als_name.lower().endswith(".als"):
+            raise ValueError("'{0}' is not a Live Set (.als)".format(als_name or als_path))
+
+        browser_target = {
+            "sidebar_section": section,
+            "sidebar_name": sidebar_name,
+            "sidebar_occurrence": occurrence,
+            "content_path": content_path,
+        }
+        return current_item, browser_target
+
+    def _als_track_items(self, als_item):
+        """Return track BrowserItems inside an .als when Live's Python API exposes them."""
+        raw = list(getattr(als_item, "children", None) or [])
+        if not raw and "iter_children" in dir(als_item):
+            try:
+                raw = list(getattr(als_item, "iter_children", None) or [])
+            except Exception:
+                raw = []
+        if raw and (getattr(raw[-1], "name", "") or "").strip().lower() == "grooves":
+            raw = raw[:-1]
+        return raw
+
+    def _match_als_track_item(self, track_items, track_name, als_name):
+        """Find the one track item named *track_name* inside *als_name*."""
+        wanted = (track_name or "").strip()
+        if not wanted:
+            raise ValueError("track_name is required")
+        exact = [it for it in track_items if (getattr(it, "name", "") or "").strip() == wanted]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            raise ValueError(
+                "Multiple tracks named '{0}' in '{1}'".format(wanted, als_name)
+            )
+        available = ", ".join(getattr(it, "name", "") for it in track_items) or "none"
+        raise ValueError(
+            "Track '{0}' not found in '{1}'. Available tracks: {2}".format(
+                wanted, als_name, available
+            )
+        )
+
+    def _imported_track_summary(self, track, track_index):
+        """Summarize an imported track's devices and clips."""
+        devices = [d.name for d in getattr(track, "devices", None) or []]
+        arr_clips = []
+        if not getattr(track, "is_foldable", False):
+            for clip in getattr(track, "arrangement_clips", None) or []:
+                arr_clips.append({
+                    "name": getattr(clip, "name", ""),
+                    "start_time": getattr(clip, "start_time", 0.0),
+                    "end_time": getattr(clip, "end_time", 0.0),
+                    "is_audio": bool(getattr(clip, "is_audio_clip", False)),
+                })
+        session_clips = []
+        for slot_idx, slot in enumerate(getattr(track, "clip_slots", None) or []):
+            if getattr(slot, "has_clip", False) and getattr(slot, "clip", None) is not None:
+                session_clips.append({
+                    "slot_index": slot_idx,
+                    "name": getattr(slot.clip, "name", ""),
+                })
+        return {
+            "track_index": track_index,
+            "track_name": track.name,
+            "devices": devices,
+            "arrangement_clips": arr_clips,
+            "session_clips": session_clips,
+        }
+
+    def _get_set_tracks(self, als_path):
+        """List the tracks inside an .als Set via Live's browser API, or return UI target."""
+        try:
+            app = self.application()
+            if not app:
+                raise RuntimeError("Could not access Live application")
+            browser = getattr(app, "browser", None)
+            if not browser:
+                raise RuntimeError("Browser is not available in the Live application")
+
+            als_item, browser_target = self._resolve_set_als(browser, als_path)
+            track_items = self._als_track_items(als_item)
+            if track_items:
+                return {
+                    "als_path": als_path,
+                    "als_name": als_item.name,
+                    "als_uri": getattr(als_item, "uri", None),
+                    "needs_ui": False,
+                    "via": "api",
+                    "tracks": [
+                        {
+                            "index": i,
+                            "name": getattr(item, "name", "Unknown"),
+                            "uri": getattr(item, "uri", None),
+                            "is_loadable": bool(getattr(item, "is_loadable", False)),
+                        }
+                        for i, item in enumerate(track_items)
+                    ],
+                }
+            return {
+                "als_path": als_path,
+                "als_name": als_item.name,
+                "als_uri": getattr(als_item, "uri", None),
+                "needs_ui": True,
+                "browser_target": browser_target,
+            }
+        except Exception as e:
+            self.log_message("Error getting set tracks: {0}".format(str(e)))
+            self.log_message(traceback.format_exc())
+            raise
+
+    def _load_set_track(self, params):
+        """Import one track from an .als Set via Live's browser API, or return UI target."""
+        try:
+            als_path = params.get("als_path", "")
+            track_name = params.get("track_name", "")
+            insert_index = params.get("insert_index", None)
+            if not track_name or not str(track_name).strip():
+                raise ValueError("track_name is required")
+
+            track_count = len(self._song.tracks)
+            if insert_index is not None:
+                if isinstance(insert_index, bool) or not isinstance(insert_index, int):
+                    raise ValueError("insert_index must be an integer")
+                if insert_index < 0 or insert_index > track_count:
+                    raise IndexError(
+                        "Position out of range: valid 1-based positions are 1..{0}".format(
+                            track_count + 1
+                        )
+                    )
+
+            app = self.application()
+            if not app:
+                raise RuntimeError("Could not access Live application")
+            browser = getattr(app, "browser", None)
+            if not browser:
+                raise RuntimeError("Browser is not available in the Live application")
+
+            als_item, browser_target = self._resolve_set_als(browser, als_path)
+            track_items = self._als_track_items(als_item)
+            if not track_items or (insert_index == 0 and track_count > 0):
+                return {
+                    "loaded": False,
+                    "needs_ui": True,
+                    "als_path": als_path,
+                    "als_name": als_item.name,
+                    "als_uri": getattr(als_item, "uri", None),
+                    "browser_target": browser_target,
+                    "track_count": track_count,
+                }
+
+            target_item = self._match_als_track_item(track_items, track_name, als_item.name)
+            if not getattr(target_item, "is_loadable", True):
+                raise ValueError(
+                    "Track '{0}' in '{1}' is not loadable".format(target_item.name, als_item.name)
+                )
+
+            before_tracks = list(self._song.tracks)
+            if before_tracks:
+                if insert_index is None:
+                    self._song.view.selected_track = before_tracks[-1]
+                else:
+                    self._song.view.selected_track = before_tracks[insert_index - 1]
+
+            browser.load_item(target_item)
+
+            after_tracks = list(self._song.tracks)
+            added_indices = [
+                i for i, t in enumerate(after_tracks)
+                if not any(t is old or t == old for old in before_tracks)
+            ]
+            if not added_indices:
+                raise RuntimeError(
+                    "Live loaded '{0}' from '{1}' but no new track appeared in the Set".format(
+                        target_item.name, als_item.name
+                    )
+                )
+            imported_idx = added_indices[0]
+            if insert_index is not None and imported_idx != insert_index:
+                raise RuntimeError(
+                    "Live imported '{0}' from '{1}' at track {2}, not the requested track {3}".format(
+                        target_item.name, als_item.name, imported_idx + 1, insert_index + 1
+                    )
+                )
+            summary = self._imported_track_summary(after_tracks[imported_idx], imported_idx)
+            summary.update({
+                "loaded": True,
+                "needs_ui": False,
+                "via": "api",
+                "als_path": als_path,
+                "als_name": als_item.name,
+                "als_uri": getattr(als_item, "uri", None),
+                "tracks_imported": len(added_indices),
+                "signature_numerator": getattr(self._song, "signature_numerator", 4),
+                "signature_denominator": getattr(self._song, "signature_denominator", 4),
+            })
+            return summary
+        except Exception as e:
+            self.log_message("Error loading set track: {0}".format(str(e)))
+            self.log_message(traceback.format_exc())
+            raise
     
     # Arrangement command handlers
 
@@ -4342,18 +4924,14 @@ class AbletonMCP(ControlSurface):
         Args:
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
                 'all' also lists each user-added Places folder with path "Places/<name>",
-                or "Places/<name> (k)" when several folders share a name. A device
-                preset, rack or Max for Live device (.adv, .adg, .amxd) found under
-                Places loads with load_device_from_path and a folder-name path
-                ("My Samples/My Rack.adg"), not the "Places/<label>" form. It checks
-                User Library folders first and uses the first Places folder with a
-                given name, so it can't reach a numbered ("<name> (k)") folder or a
-                Places folder named like a top-level User Library folder.
-                load_browser_item finds a uri only under the built-in categories
-                (instruments, sounds, drums, audio effects, MIDI effects, plugins),
-                so it can't load a uri listed under Places, User Library, Current
-                Project or Packs; other Places items, such as audio files, can't
-                be loaded by these tools yet.
+                or "Places/<name> (k)" when several folders share a name. Any loadable
+                item (instrument, effect, preset, rack, plug-in, or audio file) listed under built-in categories, User Library, Current
+                Project, Packs or Places loads by its listed uri via load_instrument_or_effect. MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Tracks inside
+                another Live Set (.als) are listed and imported with list_set_tracks
+                and load_set_track. load_device_from_path walks a folder-name path
+                ("My Samples/My Rack.adg", checking User Library first and the first
+                matching Places folder) when loading a .adv/.adg/.amxd directly by
+                path or when an item has no uri.
             
         Returns:
             Dictionary with the browser tree structure
@@ -4485,19 +5063,14 @@ class AbletonMCP(ControlSurface):
                  (User Library, Current Project, Packs), or "Places/<folder name>"
                  for a folder added to Live's Places ("Places/<name> (k)" when
                  several folders share a name). A bare Places folder name also
-                 works when it doesn't clash with a browser category. A device
-                 preset, rack or Max for Live device (.adv, .adg, .amxd) found
-                 under Places loads with load_device_from_path and a folder-name
-                 path ("My Samples/My Rack.adg"), not the "Places/<label>" form.
-                 It checks User Library folders first and uses the first Places
-                 folder with a given name, so it can't reach a numbered
-                 ("<name> (k)") folder or a Places folder named like a top-level
-                 User Library folder.
-                 load_browser_item finds a uri only under the built-in categories
-                 (instruments, sounds, drums, audio effects, MIDI effects,
-                 plugins), so it can't load a uri listed under Places, User
-                 Library, Current Project or Packs; other Places items, such as
-                 audio files, can't be loaded by these tools yet.
+                 works when it doesn't clash with a browser category. Any loadable
+                 item returned here (device, preset, rack, plug-in, or audio file) with a uri loads onto a track via
+                 load_instrument_or_effect; MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Across built-in
+                 categories, User Library, Current Project, Packs and Places (including
+                 numbered "Places/<name> (k)" folders). Tracks inside a .als Live Set
+                 list and import via list_set_tracks and load_set_track.
+                 load_device_from_path remains for loading a .adv/.adg/.amxd device
+                 directly by folder-name path or when an item reports no uri.
                  
         Returns:
             Dictionary with items at the specified path
