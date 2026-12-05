@@ -1960,6 +1960,18 @@ class AbletonMCP(ControlSurface):
             return folder, folder.name
 
         return None, normalized_root
+
+    def _resolve_browser_path_root(self, browser, path_parts, browser_attrs=None):
+        """Resolve a browser path's root; return (item, root label, remaining parts).
+
+        "Places/<folder name>" always names a user-added Places folder; any
+        other first part goes through _resolve_browser_root_category.
+        """
+        if len(path_parts) > 1 and path_parts[0].lower() == "places":
+            folder = self._resolve_places_user_folder(browser, path_parts[1])
+            return folder, "Places/" + path_parts[1], path_parts[2:]
+        item, root = self._resolve_browser_root_category(browser, path_parts[0], browser_attrs)
+        return item, root, path_parts[1:]
     
     def _get_browser_item(self, uri, path):
         """Get a browser item by URI or path"""
@@ -1998,22 +2010,17 @@ class AbletonMCP(ControlSurface):
                     return result
                 
                 # Determine the root based on the first part
-                current_item, resolved_attr = self._resolve_browser_root_category(app.browser, path_parts[0])
+                current_item, _, remaining_parts = self._resolve_browser_path_root(
+                    app.browser, path_parts
+                )
                 if current_item is None:
                     # Default to instruments if not specified
                     current_item = app.browser.instruments
                     # Don't skip the first part in this case
-                    path_parts = ["instruments"] + path_parts
-                elif resolved_attr != "instruments":
-                    # Keep path parts aligned with resolved root
-                    path_parts[0] = resolved_attr
+                    remaining_parts = path_parts
                 
                 # Navigate through the path
-                for i in range(1, len(path_parts)):
-                    part = path_parts[i]
-                    if not part:  # Skip empty parts
-                        continue
-                    
+                for part in remaining_parts:
                     found = False
                     for child in current_item.children:
                         if child.name.lower() == part.lower():
@@ -2168,11 +2175,12 @@ class AbletonMCP(ControlSurface):
         return None
 
     def _available_browser_roots(self, browser, browser_attrs):
-        """List available browser category attributes and Places folder names."""
+        """List available browser category attributes and "Places/<name>" folder paths."""
         available = [attr for attr in browser_attrs if attr != "user_folders"]
         for _, name in self._browser_user_folders(browser):
-            if name not in available:
-                available.append(name)
+            places_path = "Places/" + name
+            if places_path not in available:
+                available.append(places_path)
         return available
 
     def _browser_file_root(self, browser, parts):
@@ -4176,8 +4184,8 @@ class AbletonMCP(ControlSurface):
         Get a simplified tree of browser categories and Places folders.
         
         Args:
-            category_type: Type of categories to get ('all', 'places', 'user_folders',
-                'instruments', 'sounds', a Places root, or a Places folder name)
+            category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
+                'all' also lists each user-added Places folder with path "Places/<name>".
             
         Returns:
             Dictionary with the browser tree structure
@@ -4221,10 +4229,7 @@ class AbletonMCP(ControlSurface):
                 }
 
             normalized_type = self._normalize_browser_category_name(category_type)
-            raw_type = (category_type or "").strip().lower()
             is_all = normalized_type == "all"
-            is_places = normalized_type == "places"
-            is_user_folders = normalized_type == "user_folders"
             
             # Process based on category type and available attributes
             if (is_all or normalized_type == "instruments") and hasattr(app.browser, 'instruments'):
@@ -4273,13 +4278,10 @@ class AbletonMCP(ControlSurface):
                     self.log_message("Error processing midi_effects: {0}".format(str(e)))
             
             # Try to process other potentially available categories
-            places_attrs = set(self._BROWSER_ROOT_NAMES.values())
             for attr in browser_attrs:
                 if attr in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects', 'user_folders']:
                     continue
-                if is_all or normalized_type == self._normalize_browser_category_name(attr) or (
-                    is_places and attr in places_attrs
-                ):
+                if is_all or normalized_type == self._normalize_browser_category_name(attr):
                     try:
                         item = getattr(app.browser, attr)
                         if hasattr(item, 'children') or hasattr(item, 'name'):
@@ -4292,11 +4294,11 @@ class AbletonMCP(ControlSurface):
 
             # Include folders added to Live's Places (browser.user_folders)
             for folder, folder_name in self._browser_user_folders(app.browser):
-                if is_all or is_places or is_user_folders or folder_name.strip().lower() == raw_type:
+                if is_all:
                     try:
                         category = process_item(folder)
                         if category:
-                            category["path"] = folder_name
+                            category["path"] = "Places/" + folder_name
                             result["categories"].append(category)
                     except Exception as e:
                         self.log_message("Error processing Places folder {0}: {1}".format(folder_name, str(e)))
@@ -4320,7 +4322,9 @@ class AbletonMCP(ControlSurface):
             path: Path in the format "root/folder/subfolder"
                  where root is a browser category (instruments, sounds, drums,
                  audio_effects, midi_effects, plugins, etc.), a Places root
-                 (User Library, Current Project, Packs), or a Places folder name
+                 (User Library, Current Project, Packs), or "Places/<folder name>"
+                 for a folder added to Live's Places. A bare Places folder name
+                 also works when it doesn't clash with a browser category.
                  
         Returns:
             Dictionary with items at the specified path
@@ -4345,34 +4349,25 @@ class AbletonMCP(ControlSurface):
                 raise ValueError("Invalid path")
             
             # Determine the root category
-            root_category = path_parts[0]
-            current_item, resolved_root = self._resolve_browser_root_category(
-                app.browser, root_category, browser_attrs
+            current_item, resolved_root, remaining_parts = self._resolve_browser_path_root(
+                app.browser, path_parts, browser_attrs
             )
             if current_item is None:
                 # If we still haven't found the category, return available categories
                 return {
                     "path": path,
-                    "error": "Unknown or unavailable category: {0}".format(
-                        self._normalize_browser_category_name(root_category)
-                    ),
+                    "error": "Unknown or unavailable category: {0}".format(resolved_root),
                     "available_categories": self._available_browser_roots(app.browser, browser_attrs),
                     "items": []
                 }
 
-            # Keep path canonicalized to resolved root category
-            path_parts[0] = resolved_root
-            
             # Navigate through the path
-            for i in range(1, len(path_parts)):
-                part = path_parts[i]
-                if not part:  # Skip empty parts
-                    continue
-                
+            walked_parts = [resolved_root]
+            for part in remaining_parts:
                 if not hasattr(current_item, 'children'):
                     return {
                         "path": path,
-                        "error": "Item at '{0}' has no children".format('/'.join(path_parts[:i])),
+                        "error": "Item at '{0}' has no children".format('/'.join(walked_parts)),
                         "items": []
                     }
                 
@@ -4389,6 +4384,7 @@ class AbletonMCP(ControlSurface):
                         "error": "Path part '{0}' not found".format(part),
                         "items": []
                     }
+                walked_parts.append(part)
             
             # Get items at the current path
             items = []

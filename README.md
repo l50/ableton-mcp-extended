@@ -411,7 +411,7 @@ A Remote Script that predates device paths would ignore `device_path` and act on
 
 ### Browsing categories and Places folders
 
-`get_browser_tree(category_type="all")` lists Ableton's browser categories, Places roots (`User Library`, `Current Project`, `Packs`), and any user-added folders in Live's Places (`category_type="places"` lists only Places roots and Places folders; `category_type="user_folders"` lists only user-added Places folders). `get_browser_items_at_path(path)` lists items at any depth under a browser category (such as `instruments/Synths`), a Places root (`User Library/Presets`, `Current Project`, `Packs`), or a Places folder name as the path's first part (such as `My Samples` or `My Samples/Drums`).
+`get_browser_tree(category_type="all")` lists Ableton's browser categories, Places roots (`User Library`, `Current Project`, `Packs`), and any user-added folders in Live's Places, each with a `path` of `Places/<folder name>`. `get_browser_items_at_path(path)` lists items at any depth under a browser category (such as `instruments/Synths`), a Places root (`User Library/Presets`, `Current Project`, `Packs`), or a user-added Places folder (such as `Places/My Samples` or `Places/My Samples/Drums`). The `Places/` prefix always means a user-added folder, so a folder named like a browser category (`Places/Samples`) stays reachable. A bare folder name (`My Samples`) also works when no browser category has that name; when one does, the category wins.
 
 ### Loading a device, preset or rack by path
 

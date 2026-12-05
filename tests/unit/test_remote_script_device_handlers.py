@@ -767,36 +767,40 @@ class TestPlacesBrowserListing:
         assert "Empty Bin" in names
         assert "Instruments" in names
         vault = next(c for c in result["categories"] if c["name"] == "Riff Vault")
-        assert vault["path"] == "Riff Vault"
+        assert vault["path"] == "Places/Riff Vault"
         assert vault["is_folder"] is True
         empty = next(c for c in result["categories"] if c["name"] == "Empty Bin")
-        assert empty["path"] == "Empty Bin"
+        assert empty["path"] == "Places/Empty Bin"
         assert empty["is_folder"] is True
-        assert "Riff Vault" in result["available_categories"]
-        assert "Empty Bin" in result["available_categories"]
+        assert "Places/Riff Vault" in result["available_categories"]
+        assert "Places/Empty Bin" in result["available_categories"]
         assert "user_folders" not in result["available_categories"]
         assert result["total_folders"] == len(result["categories"])
 
-    def test_browser_tree_places_and_user_folders_filters(self):
+    def test_browser_tree_lists_places_folders_only_under_all(self):
         script = _script_with_browser(self._places_browser())
+        names = [c["name"] for c in script.get_browser_tree("instruments")["categories"]]
+        assert names == ["Instruments"]
 
-        places = script.get_browser_tree("places")
-        places_names = [c["name"] for c in places["categories"]]
-        assert "Instruments" not in places_names
-        assert "User_library" in places_names
-        assert "Current_project" in places_names
-        assert "Packs" in places_names
-        assert "Riff Vault" in places_names
-        assert "Empty Bin" in places_names
-
-        user_only = script.get_browser_tree("user_folders")
-        assert [c["name"] for c in user_only["categories"]] == ["Riff Vault", "Empty Bin"]
-
-        by_name = script.get_browser_tree("riff vault")
-        assert [c["name"] for c in by_name["categories"]] == ["Riff Vault"]
+    def test_tree_paths_list_every_places_folder(self):
+        script = _script_with_browser(self._places_browser())
+        tree = script.get_browser_tree("all")
+        for category in tree["categories"]:
+            if "path" in category:
+                listed = script.get_browser_items_at_path(category["path"])
+                assert "error" not in listed
+                assert listed["name"] == category["name"]
 
     def test_lists_places_folder_root_and_nested_subfolders(self):
         script = _script_with_browser(self._places_browser())
+
+        prefixed = script.get_browser_items_at_path("Places/Riff Vault")
+        assert prefixed["name"] == "Riff Vault"
+        assert [i["name"] for i in prefixed["items"]] == ["Sketches"]
+
+        prefixed_nested = script.get_browser_items_at_path("places/riff vault/Sketches/Ambient")
+        assert prefixed_nested["name"] == "Ambient"
+        assert [i["name"] for i in prefixed_nested["items"]] == ["Calm Riff.als"]
 
         root = script.get_browser_items_at_path("Riff Vault")
         assert root["name"] == "Riff Vault"
@@ -838,15 +842,63 @@ class TestPlacesBrowserListing:
         assert result["error"] == "Unknown or unavailable category: nosuchroot"
         assert result["items"] == []
         assert "instruments" in result["available_categories"]
-        assert "Riff Vault" in result["available_categories"]
-        assert "Empty Bin" in result["available_categories"]
+        assert "Places/Riff Vault" in result["available_categories"]
+        assert "Places/Empty Bin" in result["available_categories"]
         assert "user_folders" not in result["available_categories"]
+
+    def test_unknown_places_folder_errors(self):
+        script = _script_with_browser(self._places_browser())
+        result = script.get_browser_items_at_path("Places/No Such Folder/Sub")
+        assert result["error"] == "Unknown or unavailable category: Places/No Such Folder"
+        assert result["items"] == []
+        assert "Places/Riff Vault" in result["available_categories"]
+
+    def test_places_folder_named_like_builtin_category(self):
+        browser = self._places_browser()
+        browser.samples = Item("Samples", [Item("Live Kick.wav", uri="live:kick")], uri="root:samples")
+        loop = Item("Loop.wav", uri="mine:loop", is_loadable=True)
+        my_samples = Item("Samples", [Item("Loops", [loop], uri="mine:loops")], uri="mine:samples")
+        browser.user_folders = [my_samples]
+        script = _script_with_browser(browser)
+
+        tree = script.get_browser_tree("all")
+        places = [c for c in tree["categories"] if c.get("path") == "Places/Samples"]
+        assert [c["uri"] for c in places] == ["mine:samples"]
+
+        mine = script.get_browser_items_at_path("Places/Samples")
+        assert mine["uri"] == "mine:samples"
+        assert [i["name"] for i in mine["items"]] == ["Loops"]
+
+        nested = script.get_browser_items_at_path("Places/Samples/Loops")
+        assert nested["uri"] == "mine:loops"
+        assert [i["uri"] for i in nested["items"]] == ["mine:loop"]
+
+        builtin = script.get_browser_items_at_path("samples")
+        assert builtin["uri"] == "root:samples"
+        assert [i["name"] for i in builtin["items"]] == ["Live Kick.wav"]
+
+        missing = script.get_browser_items_at_path("Places/Samples/Nope")
+        assert missing["error"] == "Path part 'Nope' not found"
+
+    def test_get_browser_item_resolves_places_prefix(self):
+        browser = self._places_browser()
+        browser.samples = Item("Samples", [Item("Live Kick.wav", uri="live:kick")], uri="root:samples")
+        loop = Item("Loop.wav", uri="mine:loop", is_loadable=True)
+        browser.user_folders = [Item("Samples", [Item("Loops", [loop])], uri="mine:samples")]
+        script = _script_with_browser(browser)
+
+        found = script._get_browser_item(None, "Places/Samples/Loops/Loop.wav")
+        assert found["found"] is True
+        assert found["item"]["uri"] == "mine:loop"
+
+        builtin = script._get_browser_item(None, "samples/Live Kick.wav")
+        assert builtin["item"]["uri"] == "live:kick"
 
     def test_raw_user_folders_attr_is_not_resolved_as_item(self):
         script = _script_with_browser(self._places_browser())
         result = script.get_browser_items_at_path("user_folders")
         assert result["error"] == "Unknown or unavailable category: user_folders"
-        assert "Riff Vault" in result["available_categories"]
+        assert "Places/Riff Vault" in result["available_categories"]
 
     def test_existing_category_paths_unchanged_with_user_folders_present(self):
         script = _script_with_browser(self._places_browser())
