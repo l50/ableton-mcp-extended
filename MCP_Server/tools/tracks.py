@@ -121,8 +121,11 @@ def set_track_name(ctx: Context, track_index: int, name: str) -> str:
 
 @ableton_tool("duplicating track")
 def duplicate_track(
-    ctx: Context, track_index: int, name: str | None = None,
-    clear_clips: bool = False, clear_take_lanes: bool = False,
+    ctx: Context,
+    track_index: int,
+    name: str | None = None,
+    clear_clips: bool = False,
+    clear_take_lanes: bool = False,
 ) -> str:
     """Duplicate a session track immediately after the source and return its 1-based index.
 
@@ -143,31 +146,50 @@ def duplicate_track(
         try:
             live_ui_state.require_safe_to_drive(None, armed_tracks_reader)
         except live_ui_state.UnsafeUIState as e:
-            return json.dumps({"ok": False, "error": "Live's UI is not safe to drive, so no copy "
-                               "was made: " + "; ".join(e.reasons)})
-    result = live.send_command("duplicate_track", {
-        "track_index": ti, "name": name, "clear_clips": clear_clips,
-    })
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "Live's UI is not safe to drive, so no copy "
+                    "was made: " + "; ".join(e.reasons),
+                }
+            )
+    result = live.send_command(
+        "duplicate_track",
+        {
+            "track_index": ti,
+            "name": name,
+            "clear_clips": clear_clips,
+        },
+    )
     new_index = result["track_index"] + 1
     if new_index != track_index + 1:
         raise RuntimeError(f"Live returned unexpected copy index {new_index}")
     if clear_take_lanes:
         try:
             while True:
-                lanes = live.send_command("get_take_lanes", {"track_index": new_index - 1})["take_lanes"]
+                lanes = live.send_command("get_take_lanes", {"track_index": new_index - 1})[
+                    "take_lanes"
+                ]
                 if not lanes:
                     break
                 if lanes[0]["clips"]:
                     reply = live_take_lane_delete.delete_take_lane_clip(
-                        new_index, 1, 1, live=live, armed_reader=armed_tracks_reader)
+                        new_index, 1, 1, live=live, armed_reader=armed_tracks_reader
+                    )
                 else:
                     reply = live_take_lane_delete.delete_take_lane(
-                        new_index, 1, live=live, armed_reader=armed_tracks_reader)
+                        new_index, 1, live=live, armed_reader=armed_tracks_reader
+                    )
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error", str(reply)))
         except Exception as e:
-            return json.dumps({"ok": False, "track_index": new_index,
-                               "error": f"Copy created, but clearing take lanes failed: {e}"})
+            return json.dumps(
+                {
+                    "ok": False,
+                    "track_index": new_index,
+                    "error": f"Copy created, but clearing take lanes failed: {e}",
+                }
+            )
     return json.dumps({"ok": True, "track_index": new_index, "name": result.get("name")})
 
 
