@@ -162,8 +162,6 @@ def duplicate_track(
         },
     )
     new_index = result["track_index"] + 1
-    if new_index != track_index + 1:
-        raise RuntimeError(f"Live returned unexpected copy index {new_index}")
     if clear_take_lanes:
         try:
             while True:
