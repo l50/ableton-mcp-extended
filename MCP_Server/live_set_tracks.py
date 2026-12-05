@@ -954,6 +954,16 @@ def load_set_track_via_ui(
                 break
             sleep(IMPORT_SETTLE_SECONDS)
 
+        if imported_count >= 1 and (
+            [row.get("name") for row in current_tracks[:insert_index]]
+            != [row.get("name") for row in tracks_before[:insert_index]]
+            or current_tracks[insert_index + imported_count].get("name") != sentinel_name
+        ):
+            raise SetTracksError(
+                f"Pasted '{matched_name}' from '{als_name}', but the new track did not land at "
+                f"track {insert_index + 1}; check the Set before retrying"
+            )
+
         _delete_sentinel(live, sentinel_name)
         sentinel_name = None
 
@@ -965,16 +975,6 @@ def load_set_track_via_ui(
         if imported_total < 1 or insert_index >= len(tracks_after):
             raise SetTracksError(
                 f"Pasted '{matched_name}' from '{als_name}', but no new track appeared in the Set"
-            )
-        names_before = [row.get("name") for row in tracks_before]
-        names_after = [row.get("name") for row in tracks_after]
-        if (
-            names_after[:insert_index] != names_before[:insert_index]
-            or names_after[insert_index + imported_total :] != names_before[insert_index:]
-        ):
-            raise SetTracksError(
-                f"Pasted '{matched_name}' from '{als_name}', but the new track did not land at "
-                f"track {insert_index + 1}; check the Set before retrying"
             )
 
         track_info = live.send_command(

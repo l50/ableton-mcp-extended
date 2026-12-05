@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -544,13 +545,28 @@ class FakeBrowserUIDriver:
 class FakeLiveForSetImport:
     """In-memory Live session model tracking sentinel creation, paste insertion, and deletion."""
 
-    def __init__(self, initial_tracks: list[str] | None = None, paste_creates_track: bool = True):
+    def __init__(
+        self,
+        initial_tracks: list[str] | None = None,
+        paste_creates_track: bool = True,
+        renumber_default_names: bool = False,
+    ):
         self.tracks: list[dict[str, Any]] = [
             {"name": name, "devices": [], "arr_clips": [], "session_clips": []}
             for name in (initial_tracks if initial_tracks is not None else ["1-MIDI"])
         ]
         self.paste_creates_track = paste_creates_track
+        self.renumber_default_names = renumber_default_names
         self.commands: list[tuple[str, Any]] = []
+
+    def _renumber(self) -> None:
+        """Mimic Live renaming default track names like '2-MIDI' to their new position."""
+        if not self.renumber_default_names:
+            return
+        for i, track in enumerate(self.tracks):
+            match = re.match(r"^\d+-(.*)$", track["name"])
+            if match:
+                track["name"] = f"{i + 1}-{match.group(1)}"
 
     def paste_before_sentinel(self, cmd: dict[str, Any]) -> None:
         if not self.paste_creates_track:
@@ -566,6 +582,7 @@ class FakeLiveForSetImport:
                 "session_clips": [{"index": 0, "has_clip": True, "clip": {"name": "Loop A"}}],
             },
         )
+        self._renumber()
 
     def send_command(self, cmd_type: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
@@ -582,12 +599,14 @@ class FakeLiveForSetImport:
                 self.tracks.append({"name": "New MIDI", "devices": [], "arr_clips": [], "session_clips": []})
             else:
                 self.tracks.insert(idx, {"name": "New MIDI", "devices": [], "arr_clips": [], "session_clips": []})
+            self._renumber()
             return {"name": "New MIDI"}
         if cmd_type == "set_track_name":
             self.tracks[params["track_index"]]["name"] = params["name"]
             return {"name": params["name"]}
         if cmd_type == "delete_track":
             removed = self.tracks.pop(params["track_index"])
+            self._renumber()
             return {"deleted_track": removed["name"], "remaining_tracks": len(self.tracks)}
         if cmd_type == "get_track_info":
             t = self.tracks[params["track_index"]]
@@ -702,6 +721,36 @@ class TestBrowserUiFallback:
         assert res["session_clips"] == [{"slot": 1, "name": "Loop A"}]
         assert [t["name"] for t in live.tracks] == expected_order
         assert not any(t["name"].startswith(live_set_tracks.SENTINEL_PREFIX) for t in live.tracks)
+
+    @pytest.mark.parametrize(
+        "position,expected_order",
+        [
+            (1, ["Scratch Chill Riff", "2-MIDI", "3-MIDI", "4-Audio", "5-Audio"]),
+            (3, ["1-MIDI", "2-MIDI", "Scratch Chill Riff", "4-Audio", "5-Audio"]),
+        ],
+    )
+    def test_load_set_track_via_ui_accepts_renumbered_default_track_names(
+        self, position: int, expected_order: list[str]
+    ):
+        live = FakeLiveForSetImport(
+            ["1-MIDI", "2-MIDI", "3-Audio", "4-Audio"], renumber_default_names=True
+        )
+        driver = FakeBrowserUIDriver(["Scratch Chill Riff"], on_paste=live.paste_before_sentinel)
+
+        res = live_set_tracks.load_set_track_via_ui(
+            self.ALS_INFO,
+            "Scratch Chill Riff",
+            position=position,
+            live=live,
+            driver=driver,
+            armed_reader=lambda: [],
+            sleep=lambda _s: None,
+        )
+
+        assert res["ok"] is True
+        assert res["track_index"] == position
+        assert res["track_name"] == "Scratch Chill Riff"
+        assert [t["name"] for t in live.tracks] == expected_order
 
     def test_load_set_track_via_ui_rejects_paste_that_lands_elsewhere(self):
         live = FakeLiveForSetImport(["Intro", "Drums"])
