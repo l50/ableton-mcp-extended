@@ -4221,10 +4221,15 @@ class AbletonMCP(ControlSurface):
         Args:
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
                 'all' also lists each user-added Places folder with path "Places/<name>",
-                or "Places/<name> (k)" when several folders share a name. Load an
-                item found by browsing with load_browser_item and its listed uri;
-                load_device_from_path takes folder-name paths ("My Samples/Riff.adv"),
-                not the "Places/<label>" form.
+                or "Places/<name> (k)" when several folders share a name. A device
+                preset, rack or Max for Live device (.adv, .adg, .amxd) found under
+                Places loads with load_device_from_path and a folder-name path
+                ("My Samples/My Rack.adg"), not the "Places/<label>" form.
+                load_browser_item finds a uri only under the built-in categories
+                (instruments, sounds, drums, audio effects, MIDI effects, plugins),
+                so it can't load a uri listed under Places, User Library, Current
+                Project or Packs; other Places items, such as audio files, can't
+                be loaded by these tools yet.
             
         Returns:
             Dictionary with the browser tree structure
@@ -4356,10 +4361,15 @@ class AbletonMCP(ControlSurface):
                  (User Library, Current Project, Packs), or "Places/<folder name>"
                  for a folder added to Live's Places ("Places/<name> (k)" when
                  several folders share a name). A bare Places folder name also
-                 works when it doesn't clash with a browser category. Load a
-                 listed item with load_browser_item and its uri;
-                 load_device_from_path takes folder-name paths
-                 ("My Samples/Riff.adv"), not the "Places/<label>" form.
+                 works when it doesn't clash with a browser category. A device
+                 preset, rack or Max for Live device (.adv, .adg, .amxd) found
+                 under Places loads with load_device_from_path and a folder-name
+                 path ("My Samples/My Rack.adg"), not the "Places/<label>" form.
+                 load_browser_item finds a uri only under the built-in categories
+                 (instruments, sounds, drums, audio effects, MIDI effects,
+                 plugins), so it can't load a uri listed under Places, User
+                 Library, Current Project or Packs; other Places items, such as
+                 audio files, can't be loaded by these tools yet.
                  
         Returns:
             Dictionary with items at the specified path
