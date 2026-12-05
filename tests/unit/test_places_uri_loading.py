@@ -668,6 +668,32 @@ class TestPlacesAndRootsUriLoading:
         browser.load_item.assert_not_called()
         assert script._song.view.selected_track is None
 
+    def test_clip_file_on_a_group_track_reports_the_new_track_live_made(self):
+        class LiveGroupTrack(Track):
+            @property
+            def arrangement_clips(self):
+                raise RuntimeError("arrangement_clips is only available on MIDI and audio tracks")
+
+            @arrangement_clips.setter
+            def arrangement_clips(self, _value):
+                pass
+
+        group = LiveGroupTrack("Bus")
+        group.is_foldable = True
+        group.has_midi_input = False
+        group.has_audio_input = False
+        group.clip_slots = [ClipSlotStub() for _ in range(2)]
+        script, _, _ = make_wired_script([group], clip_file_drop="new_track_slot")
+        conn = wire_mcp_to_script(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=conn):
+            reply = tools.browser.load_instrument_or_effect(CTX, 1, CLIPS_URI + "Riff.mid")
+
+        assert reply == (
+            "Loaded 'Riff.mid' onto new track 2 ('Riff') as clip 'Riff' in slot 1. "
+            "Live put it on a new track rather than the requested track 1."
+        )
+
     def test_clip_file_that_changes_nothing_reports_nothing_loaded(self):
         track = make_midi_track("Keys")
         script, browser, _ = make_wired_script([track])

@@ -2242,6 +2242,12 @@ class AbletonMCP(ControlSurface):
             if not any(t is old or t == old for old in before_tracks)
         ]
 
+    def _track_arrangement_clips(self, track):
+        """A track's Arrangement clips; group tracks have none."""
+        if getattr(track, "is_foldable", False):
+            return []
+        return list(getattr(track, "arrangement_clips", None) or [])
+
     def _new_clip_fields(self, track, before_arrangement, item_name, slots=None):
         """Name and location of a clip on *track* that is in *slots* or new to its Arrangement."""
         if slots is None:
@@ -2252,7 +2258,7 @@ class AbletonMCP(ControlSurface):
                     "clip_name": getattr(slot.clip, "name", None) or item_name,
                     "clip_slot": slot_index,
                 }
-        for clip in getattr(track, "arrangement_clips", None) or []:
+        for clip in self._track_arrangement_clips(track):
             if not any(clip is old or clip == old for old in before_arrangement):
                 return {
                     "clip_name": getattr(clip, "name", None) or item_name,
@@ -2271,7 +2277,7 @@ class AbletonMCP(ControlSurface):
         item_name = getattr(item, "name", "") or ""
         slot_index, slot = self._pick_empty_clip_slot(track, label, item_name)
         before_tracks = list(self._song.tracks)
-        before_arrangement = list(getattr(track, "arrangement_clips", None) or [])
+        before_arrangement = self._track_arrangement_clips(track)
         self._song.view.selected_track = track
         self._song.view.highlighted_clip_slot = slot
         self._load_with_session_view(app, item)
@@ -2959,15 +2965,15 @@ class AbletonMCP(ControlSurface):
     def _imported_track_summary(self, track, track_index):
         """Summarize an imported track's devices and clips."""
         devices = [d.name for d in getattr(track, "devices", None) or []]
-        arr_clips = []
-        if not getattr(track, "is_foldable", False):
-            for clip in getattr(track, "arrangement_clips", None) or []:
-                arr_clips.append({
-                    "name": getattr(clip, "name", ""),
-                    "start_time": getattr(clip, "start_time", 0.0),
-                    "end_time": getattr(clip, "end_time", 0.0),
-                    "is_audio": bool(getattr(clip, "is_audio_clip", False)),
-                })
+        arr_clips = [
+            {
+                "name": getattr(clip, "name", ""),
+                "start_time": getattr(clip, "start_time", 0.0),
+                "end_time": getattr(clip, "end_time", 0.0),
+                "is_audio": bool(getattr(clip, "is_audio_clip", False)),
+            }
+            for clip in self._track_arrangement_clips(track)
+        ]
         session_clips = []
         for slot_idx, slot in enumerate(getattr(track, "clip_slots", None) or []):
             if getattr(slot, "has_clip", False) and getattr(slot, "clip", None) is not None:
