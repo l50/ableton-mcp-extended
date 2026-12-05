@@ -99,8 +99,8 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     get_browser_items_at_path; folders sharing a name get "Places/<name> (1)",
     "Places/<name> (2)", ... in Places order.
 
-    Any loadable item (instrument, effect, preset, rack, plug-in or audio file)
-    listed under built-in categories, User Library, Current Project, Packs or
+    Any loadable item (instrument, effect, preset, rack, plug-in, audio file, or
+    .mid/.alc clip file) listed under built-in categories, User Library, Current Project, Packs or
     Places (including numbered "Places/<name> (k)" folders) loads onto a track
     by its listed uri with load_instrument_or_effect.
     Tracks inside another Live Set (.als) are listed and imported with
@@ -147,7 +147,8 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       shows ('Places/Samples (2)'); the plain name returns an error listing them.
       Use get_browser_tree to discover available categories and Places folders.
       Any loadable item returned here with a uri (instrument, effect, preset,
-      rack, plug-in or audio file such as .wav, .aif, .flac or .mp3) loads onto
+      rack, plug-in, audio file such as .wav, .aif, .flac or .mp3, or MIDI file
+      (.mid) or Live Clip (.alc)) loads onto
       a track via load_instrument_or_effect, including
       items under Places (and numbered 'Places/<name> (k)' folders), User
       Library, Current Project and Packs. Tracks inside a .als Live Set have no
@@ -170,16 +171,20 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
 @ableton_tool("loading instrument by URI")
 def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     """
-    Load a browser item (instrument, effect, preset, rack, plug-in or audio file) onto a track by URI.
+    Load a browser item (instrument, effect, preset, rack, plug-in, audio file, MIDI file or Live Clip) onto a track by URI.
 
     Searches built-in categories (instruments, sounds, drums, audio effects,
     MIDI effects, plugins), Places roots (User Library, Current Project, Packs),
     and user-added Places folders. Loading an audio file places a Session audio
-    clip on an audio track or a Simpler device on a MIDI track (and refuses on
-    tracks that cannot hold audio, such as group tracks). Audio files and items
-    under Places, User Library, Current Project or Packs report what was
-    created, the track, and the 1-based slot or device position; built-in
-    category items report the new devices on the track. For tracks inside
+    clip on an audio track or a Simpler device on a MIDI track. A MIDI file
+    (.mid) places a Session MIDI clip on a MIDI track, and a Live Clip (.alc) a
+    Session clip on an audio or MIDI track. Clips go into the highlighted or
+    first empty clip slot and never replace an existing clip; group tracks,
+    tracks of the wrong kind, and tracks with no empty clip slot are refused
+    before anything changes. Audio, MIDI and Live Clip files and items under
+    Places, User Library, Current Project or Packs report what was created, the
+    track, and the 1-based slot or device position; built-in category items
+    report the new devices on the track. For tracks inside
     another .als Live Set, use list_set_tracks and load_set_track instead.
 
     Parameters:
