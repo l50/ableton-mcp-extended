@@ -64,7 +64,23 @@ def _load_item(ableton: connection.AbletonConnection, track_index: int, uri: str
 @ableton_tool("getting browser tree", format_error=_browser_error("getting browser tree"))
 def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     """
-    Get a hierarchical tree of browser categories from Ableton.
+    Get a hierarchical tree of browser categories and Places folders from Ableton.
+
+    With 'all', includes built-in categories, Places roots (User Library,
+    Current Project, Packs), and any folders added to Live's Places. Each
+    added Places folder carries a "path" of "Places/<folder name>" to pass to
+    get_browser_items_at_path; folders sharing a name get "Places/<name> (1)",
+    "Places/<name> (2)", ... in Places order. A device preset, rack or Max for
+    Live device (.adv, .adg, .amxd) found under Places loads with
+    load_device_from_path and a folder-name path (e.g. 'My Samples/My Rack.adg'),
+    not the "Places/<label>" form shown here. It checks User Library folders
+    first and uses the first Places folder with a given name, so it can't reach
+    a numbered ('<name> (k)') folder or a Places folder named like a top-level
+    User Library folder. load_instrument_or_effect finds a
+    uri only under the built-in categories (instruments, sounds, drums, audio
+    effects, MIDI effects, plugins), so it can't load a uri listed under Places,
+    User Library, Current Project or Packs; other Places items, such as audio
+    files, can't be loaded by these tools yet.
 
     Parameters:
     - category_type: Type of categories to get ('all', 'instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects')
@@ -93,8 +109,27 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
     Get browser items at a specific path in Ableton's browser.
 
     Parameters:
-    - path: Path in the format "category/folder/subfolder"
-            where category is one of the available browser categories in Ableton
+    - path: Slash-separated path in the format "root/folder/subfolder", where
+      root is a browser category (e.g. 'instruments', 'sounds', 'drums',
+      'audio_effects', 'midi_effects', 'plugins'), a Places root
+      ('User Library', 'Current Project', 'Packs'), or 'Places/<folder name>'
+      for a folder added to Live's Places (e.g. 'Places/My Samples' or
+      'Places/My Samples/Drums'). A bare Places folder name also works when it
+      doesn't clash with a browser category; a category of the same name wins.
+      When several Places folders share a name, use the numbered path the tree
+      shows ('Places/Samples (2)'); the plain name returns an error listing them.
+      Use get_browser_tree to discover available categories and Places folders.
+      A device preset, rack or Max for Live device (.adv, .adg, .amxd) found
+      under Places loads with load_device_from_path and a folder-name path
+      (e.g. 'My Samples/My Rack.adg'), not the 'Places/<label>' form. It checks
+      User Library folders first and uses the first Places folder with a given
+      name, so it can't reach a numbered ('<name> (k)') folder or a Places
+      folder named like a top-level User Library folder.
+      load_instrument_or_effect finds a uri only under the built-in categories
+      (instruments, sounds, drums, audio effects, MIDI effects, plugins), so it
+      can't load a uri listed under Places, User Library, Current Project or
+      Packs; other Places items, such as audio files, can't be loaded by these
+      tools yet.
     """
     result = connection.get_ableton_connection().send_command(
         "get_browser_items_at_path", {"path": path}

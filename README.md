@@ -69,7 +69,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Get information about existing clip envelopes.
 
 * **Browser Integration:**
-    * Navigate and list items from Ableton's browser.
+    * Navigate and list items from Ableton's browser, including categories, Places roots (`User Library`, `Current Project`, `Packs`), and folders added to Live's Places (`get_browser_tree`, `get_browser_items_at_path`).
     * Load instruments, effects, and samples directly from a browser path or URI.
     * Import audio files directly into audio tracks or clip slots.
 
@@ -408,6 +408,10 @@ A path alternates devices and chains and starts with a device on the track. A ba
 - `device_path` replaces `device_index`, `device_name` and `chain_index`. Giving both is an error, and so is a path that doesn't lead to a device. The error names the step that failed.
 
 A Remote Script that predates device paths would ignore `device_path` and act on the track's first device. The tools send an out-of-range `device_index` with every path, so that older script rejects the request instead.
+
+### Browsing categories and Places folders
+
+`get_browser_tree(category_type="all")` lists Ableton's browser categories, Places roots (`User Library`, `Current Project`, `Packs`), and any user-added folders in Live's Places, each with a `path` of `Places/<folder name>`. `get_browser_items_at_path(path)` lists items at any depth under a browser category (such as `instruments/Synths`), a Places root (`User Library/Presets`, `Current Project`, `Packs`), or a user-added Places folder (such as `Places/My Samples` or `Places/My Samples/Drums`). The `Places/` prefix always means a user-added folder, so a folder named like a browser category (`Places/Samples`) stays reachable. A bare folder name (`My Samples`) also works when no browser category has that name; when one does, the category wins. When several Places folders share a name, the tree numbers them in Places order (`Places/Samples (1)`, `Places/Samples (2)`) and each opens at that path; the plain name then returns an error listing the numbered paths. A device preset, rack or Max for Live device (`.adv`, `.adg`, `.amxd`) found under Places loads with `load_device_from_path` and a folder-name path (such as `My Samples/My Rack.adg`), not the `Places/<label>` form the listing shows. It checks User Library folders first and uses the first Places folder with a given name, so it can't reach a numbered (`<name> (k)`) folder or a Places folder named like a top-level User Library folder (such as `Presets`). `load_instrument_or_effect` finds a `uri` only under the built-in categories (instruments, sounds, drums, audio effects, MIDI effects, plugins), so it can't load a `uri` listed under Places, `User Library`, `Current Project` or `Packs`. Other Places items, such as audio files, can't be loaded by these tools yet.
 
 ### Loading a device, preset or rack by path
 
