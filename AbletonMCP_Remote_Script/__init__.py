@@ -2198,12 +2198,8 @@ class AbletonMCP(ControlSurface):
 
     _MIDI_CLIP_FILE_EXTENSIONS = (".mid", ".midi")
     _LIVE_CLIP_FILE_EXTENSIONS = (".alc",)
-    # Per clip file kind: the name used in replies and the tracks it needs.
-    _CLIP_FILE_KINDS = {
-        "audio": ("audio file", "an audio or MIDI track"),
-        "midi": ("MIDI file", "a MIDI track"),
-        "live_clip": ("Live Clip", "an audio or MIDI track"),
-    }
+    # Names used in replies for the clip files Live loads onto a new track.
+    _NEW_TRACK_CLIP_FILE_LABELS = {"midi": "MIDI file", "live_clip": "Live Clip"}
 
     def _clip_file_kind(self, item):
         """'audio', 'midi' or 'live_clip' for an audio, MIDI or Live Clip file item, else None."""
@@ -2218,13 +2214,13 @@ class AbletonMCP(ControlSurface):
             return "live_clip"
         return None
 
-    def _pick_empty_clip_slot(self, track, label, item_name):
+    def _pick_empty_clip_slot(self, track, item_name):
         """Return (slot_index, slot) of an empty Session clip slot on *track*, or raise."""
         clip_slots = list(getattr(track, "clip_slots", None) or [])
         if not clip_slots:
             raise ValueError(
-                "Cannot load {0} '{1}' onto track '{2}': "
-                "the track has no session clip slots".format(label, item_name, track.name)
+                "Cannot load audio file '{0}' onto track '{1}': "
+                "the track has no session clip slots".format(item_name, track.name)
             )
         highlighted = getattr(self._song.view, "highlighted_clip_slot", None)
         if highlighted is not None and not getattr(highlighted, "has_clip", False):
@@ -2235,37 +2231,89 @@ class AbletonMCP(ControlSurface):
             if not getattr(slot, "has_clip", False):
                 return idx, slot
         raise ValueError(
-            "Cannot load {0} '{1}' onto track '{2}': "
-            "no empty session clip slot is available".format(label, item_name, track.name)
+            "Cannot load audio file '{0}' onto track '{1}': "
+            "no empty session clip slot is available".format(item_name, track.name)
         )
 
-    def _load_clip_file_into_empty_slot(self, app, track, track_index, item, item_uri, label):
-        """Load a clip-making file into an empty Session slot on *track* and verify the clip."""
+    def _load_audio_file_into_empty_slot(self, app, track, track_index, item, item_uri):
+        """Load an audio file into an empty Session slot on *track* and verify the clip."""
         item_name = getattr(item, "name", "") or ""
-        slot_index, slot = self._pick_empty_clip_slot(track, label, item_name)
+        slot_index, slot = self._pick_empty_clip_slot(track, item_name)
         self._song.view.selected_track = track
         self._song.view.highlighted_clip_slot = slot
         self._load_with_session_view(app, item)
         if not getattr(slot, "has_clip", False):
             raise RuntimeError(
-                "Live could not place {0} '{1}' into clip slot {2} on track '{3}'".format(
-                    label, item_name, slot_index + 1, track.name
+                "Live could not place audio file '{0}' into clip slot {1} on track '{2}'".format(
+                    item_name, slot_index + 1, track.name
                 )
             )
         clip = slot.clip
-        result = {
+        return {
             "loaded": True,
+            "is_audio_file": True,
             "created": "clip",
             "item_name": item_name,
             "clip_name": getattr(clip, "name", None) or item_name,
             "clip_slot": slot_index,
+            "file_path": getattr(clip, "file_path", None),
             "track_name": track.name,
             "track_index": track_index,
             "uri": item_uri,
         }
-        if getattr(clip, "is_audio_clip", False):
-            result["file_path"] = getattr(clip, "file_path", None)
-        return result
+
+    def _new_track_indices(self, before_tracks):
+        """Indices in the Set's tracks now of tracks missing from *before_tracks*."""
+        return [
+            i for i, t in enumerate(self._song.tracks)
+            if not any(t is old or t == old for old in before_tracks)
+        ]
+
+    def _load_clip_file_onto_new_track(self, app, track, track_index, item, item_uri, label):
+        """Load a MIDI file or Live Clip, which Live puts on a new track, and report that track's clip."""
+        item_name = getattr(item, "name", "") or ""
+        before_tracks = list(self._song.tracks)
+        self._song.view.selected_track = track
+        app.browser.load_item(item)
+        added = self._new_track_indices(before_tracks)
+        if not added:
+            raise RuntimeError(
+                "Nothing was loaded: Live did not create a new track for {0} '{1}'".format(
+                    label, item_name
+                )
+            )
+        tracks = list(self._song.tracks)
+        result = {
+            "loaded": True,
+            "created": "track",
+            "item_name": item_name,
+            "requested_track_index": track_index,
+            "uri": item_uri,
+        }
+        for idx in added:
+            new_track = tracks[idx]
+            result.update({"track_index": idx, "track_name": new_track.name})
+            for slot_index, slot in enumerate(getattr(new_track, "clip_slots", None) or []):
+                if getattr(slot, "has_clip", False):
+                    result.update({
+                        "clip_name": getattr(slot.clip, "name", None) or item_name,
+                        "clip_slot": slot_index,
+                    })
+                    return result
+            arrangement = list(getattr(new_track, "arrangement_clips", None) or [])
+            if arrangement:
+                result.update({
+                    "clip_name": getattr(arrangement[0], "name", None) or item_name,
+                    "arrangement_start": getattr(arrangement[0], "start_time", 0.0),
+                    "signature_numerator": getattr(self._song, "signature_numerator", 4),
+                    "signature_denominator": getattr(self._song, "signature_denominator", 4),
+                })
+                return result
+        raise RuntimeError(
+            "Live created track {0} ('{1}') for {2} '{3}' but it holds no clip".format(
+                added[0] + 1, tracks[added[0]].name, label, item_name
+            )
+        )
 
     def _simpler_holds_file(self, device, file_name):
         """Whether *device* is a Simpler holding the audio file named *file_name*."""
@@ -2300,8 +2348,8 @@ class AbletonMCP(ControlSurface):
         """Load a browser item onto a track by its URI.
 
         Audio files on audio tracks go into an empty Session clip slot; audio
-        files on MIDI tracks load as Simpler. MIDI files and Live Clips are
-        refused because Live cannot reliably target the requested clip slot.
+        files on MIDI tracks load as Simpler. Live puts MIDI files and Live
+        Clips on a new track rather than *track_index*; the reply names it.
         """
         try:
             if track_index < 0 or track_index >= len(self._song.tracks):
@@ -2334,31 +2382,23 @@ class AbletonMCP(ControlSurface):
                 )
 
             kind = self._clip_file_kind(item)
-            if kind in ("midi", "live_clip"):
-                raise ValueError(
-                    "Cannot load '{0}': Live's browser API cannot reliably place MIDI files "
-                    "or Live Clips in the requested Session clip slot".format(item_name)
+            if kind in self._NEW_TRACK_CLIP_FILE_LABELS:
+                return self._load_clip_file_onto_new_track(
+                    app, track, track_index, item, item_uri, self._NEW_TRACK_CLIP_FILE_LABELS[kind]
                 )
-            if kind is not None:
-                label, needs = self._CLIP_FILE_KINDS[kind]
+            if kind == "audio":
                 is_group = bool(getattr(track, "is_foldable", False))
                 has_audio = bool(getattr(track, "has_audio_input", False)) and not is_group
                 has_midi = bool(getattr(track, "has_midi_input", False)) and not is_group
-                allowed = (has_midi and not has_audio) if kind == "midi" else (has_audio or has_midi)
-                if not allowed:
-                    track_kind = "group" if is_group else ("audio" if has_audio else "non-MIDI, non-audio")
+                if not (has_audio or has_midi):
                     raise ValueError(
-                        "Cannot load {0} '{1}' onto {2} track '{3}': {0}s need {4}".format(
-                            label, item_name, track_kind, track.name, needs
+                        "Cannot load audio file '{0}' onto {1} track '{2}': "
+                        "audio files need an audio or MIDI track".format(
+                            item_name, "group" if is_group else "non-MIDI, non-audio", track.name
                         )
                     )
-                if kind != "audio" or has_audio:
-                    result = self._load_clip_file_into_empty_slot(
-                        app, track, track_index, item, item_uri, label
-                    )
-                    if kind == "audio":
-                        result["is_audio_file"] = True
-                    return result
+                if has_audio:
+                    return self._load_audio_file_into_empty_slot(app, track, track_index, item, item_uri)
 
                 before_ids = self._device_ids(track)
                 self._song.view.selected_track = track
@@ -3036,10 +3076,7 @@ class AbletonMCP(ControlSurface):
             browser.load_item(target_item)
 
             after_tracks = list(self._song.tracks)
-            added_indices = [
-                i for i, t in enumerate(after_tracks)
-                if not any(t is old or t == old for old in before_tracks)
-            ]
+            added_indices = self._new_track_indices(before_tracks)
             if not added_indices:
                 raise RuntimeError(
                     "Live loaded '{0}' from '{1}' but no new track appeared in the Set".format(
@@ -4925,8 +4962,11 @@ class AbletonMCP(ControlSurface):
             category_type: Type of categories to get ('all', 'instruments', 'sounds', etc.).
                 'all' also lists each user-added Places folder with path "Places/<name>",
                 or "Places/<name> (k)" when several folders share a name. Any loadable
-                item (instrument, effect, preset, rack, plug-in, or audio file) listed under built-in categories, User Library, Current
-                Project, Packs or Places loads by its listed uri via load_instrument_or_effect. MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Tracks inside
+                item (instrument, effect, preset, rack, plug-in, audio file, or .mid/.alc
+                clip file) listed under built-in categories, User Library, Current
+                Project, Packs or Places loads by its listed uri via
+                load_instrument_or_effect; Live puts .mid/.alc clip files on a new
+                track rather than the one passed. Tracks inside
                 another Live Set (.als) are listed and imported with list_set_tracks
                 and load_set_track. load_device_from_path walks a folder-name path
                 ("My Samples/My Rack.adg", checking User Library first and the first
@@ -5064,8 +5104,9 @@ class AbletonMCP(ControlSurface):
                  for a folder added to Live's Places ("Places/<name> (k)" when
                  several folders share a name). A bare Places folder name also
                  works when it doesn't clash with a browser category. Any loadable
-                 item returned here (device, preset, rack, plug-in, or audio file) with a uri loads onto a track via
-                 load_instrument_or_effect; MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Across built-in
+                 item returned here (device, preset, rack, plug-in, audio file, or
+                 .mid/.alc clip file) with a uri loads via load_instrument_or_effect
+                 (Live puts .mid/.alc clip files on a new track), across built-in
                  categories, User Library, Current Project, Packs and Places (including
                  numbered "Places/<name> (k)" folders). Tracks inside a .als Live Set
                  list and import via list_set_tracks and load_set_track.

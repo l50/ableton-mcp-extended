@@ -6,7 +6,7 @@ from typing import Any
 from mcp.server.fastmcp import Context
 
 from MCP_Server import connection, live_set_tracks, plugin_discovery
-from MCP_Server.conversions import DEFAULT_TIME_SIGNATURE, to_zero_based
+from MCP_Server.conversions import DEFAULT_TIME_SIGNATURE, beat_to_bar, to_zero_based
 from MCP_Server.tools.base import ErrorFormatter, ableton_tool
 from MCP_Server.tools.ui_state import armed_tracks_reader
 
@@ -70,9 +70,25 @@ def _is_builtin_category_uri(uri: str) -> bool:
 
 
 def _format_created_item_reply(result: dict[str, Any], track_index: int, uri: str) -> str:
-    """Format a load reply naming the created clip or device, track, and 1-based position."""
+    """Format a load reply naming the created track, clip or device, and 1-based position."""
     item_name = result.get("item_name", uri)
     track_name = result.get("track_name", "?")
+    if result.get("created") == "track":
+        clip_name = result.get("clip_name", item_name)
+        if "clip_slot" in result:
+            location = f"Session slot {int(result['clip_slot']) + 1}"
+        else:
+            bar = beat_to_bar(
+                float(result.get("arrangement_start", 0.0)),
+                int(result.get("signature_numerator", DEFAULT_TIME_SIGNATURE[0])),
+                int(result.get("signature_denominator", DEFAULT_TIME_SIGNATURE[1])),
+            )
+            location = f"the Arrangement at bar {bar}"
+        return (
+            f"Loaded '{item_name}' onto new track {int(result.get('track_index', 0)) + 1} "
+            f"('{track_name}') as clip '{clip_name}' in {location}. Live places MIDI files "
+            f"and Live Clips on a new track, not on the requested track {track_index}."
+        )
     if result.get("created") == "clip":
         clip_name = result.get("clip_name", item_name)
         slot_number = int(result.get("clip_slot", 0)) + 1
@@ -99,9 +115,11 @@ def get_browser_tree(ctx: Context, category_type: str = "all") -> str:
     get_browser_items_at_path; folders sharing a name get "Places/<name> (1)",
     "Places/<name> (2)", ... in Places order.
 
-    Loadable instruments, effects, presets, racks, plug-ins and audio files listed under built-in categories, User Library, Current Project, Packs or
-    Places (including numbered "Places/<name> (k)" folders) loads onto a track
-    by its listed uri with load_instrument_or_effect. MIDI files and Live Clips are refused because the API cannot reliably target a Session slot.
+    Any loadable item (instrument, effect, preset, rack, plug-in, audio file, or
+    .mid/.alc clip file) listed under built-in categories, User Library, Current
+    Project, Packs or Places (including numbered "Places/<name> (k)" folders)
+    loads by its listed uri with load_instrument_or_effect; Live puts .mid/.alc
+    clip files on a new track rather than the one passed.
     Tracks inside another Live Set (.als) are listed and imported with
     list_set_tracks and load_set_track. load_device_from_path remains for
     loading a .adv, .adg or .amxd file directly by folder-name path (checking
@@ -146,10 +164,11 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
       shows ('Places/Samples (2)'); the plain name returns an error listing them.
       Use get_browser_tree to discover available categories and Places folders.
       Any loadable item returned here with a uri (instrument, effect, preset,
-      rack, plug-in, or audio file such as .wav, .aif, .flac or .mp3) loads onto
-      a track via load_instrument_or_effect, including
+      rack, plug-in, audio file such as .wav, .aif, .flac or .mp3, MIDI file
+      (.mid) or Live Clip (.alc)) loads via load_instrument_or_effect, including
       items under Places (and numbered 'Places/<name> (k)' folders), User
-      Library, Current Project and Packs. MIDI files and Live Clips are refused because the API cannot reliably target a Session slot. Tracks inside a .als Live Set have no
+      Library, Current Project and Packs. Live puts MIDI files and Live Clips
+      on a new track rather than the one passed. Tracks inside a .als Live Set have no
       children in this listing; use list_set_tracks and load_set_track to list
       and import them. Use load_device_from_path when loading a .adv, .adg or
       .amxd file directly by folder-name path without browsing for a URI first,
@@ -169,17 +188,19 @@ def get_browser_items_at_path(ctx: Context, path: str) -> str:
 @ableton_tool("loading instrument by URI")
 def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
     """
-    Load an instrument, effect, preset, rack, plug-in or audio file onto a track by URI.
+    Load a browser item (instrument, effect, preset, rack, plug-in, audio file, MIDI file or Live Clip) by URI.
 
     Searches built-in categories (instruments, sounds, drums, audio effects,
     MIDI effects, plugins), Places roots (User Library, Current Project, Packs),
     and user-added Places folders. Loading an audio file places a Session audio
-    clip on an audio track or a Simpler device on a MIDI track. MIDI files (.mid,
-    .midi) and Live Clips (.alc) are refused before loading because Live's API
-    cannot reliably target the requested Session slot. Audio clips go into the highlighted or
-    first empty clip slot and never replace an existing clip; group tracks,
-    tracks of the wrong kind, and tracks with no empty clip slot are refused
-    before anything changes. Audio files and items under
+    clip on an audio track or a Simpler device on a MIDI track. Audio clips go
+    into the highlighted or first empty clip slot and never replace an existing
+    clip; group tracks, non-MIDI non-audio tracks, and tracks with no empty clip
+    slot are refused before anything changes. MIDI files (.mid, .midi) and Live
+    Clips (.alc) are placed by Live on a new track, not on track_index; the
+    reply names the new track (1-based), its clip, and where the clip sits
+    (Session slot or Arrangement bar), or an error when no new track with a
+    clip appears. Audio files and items under
     Places, User Library, Current Project or Packs report what was created, the
     track, and the 1-based slot or device position; built-in category items
     report the new devices on the track. For tracks inside
@@ -195,7 +216,7 @@ def load_instrument_or_effect(ctx: Context, track_index: int, uri: str) -> str:
         return f"Failed to load instrument with URI '{uri}'"
     created = result.get("created")
     if (
-        created == "clip"
+        created in ("clip", "track")
         or result.get("is_audio_file")
         or (created == "device" and not _is_builtin_category_uri(uri))
     ):
