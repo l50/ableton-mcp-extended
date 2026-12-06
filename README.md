@@ -59,6 +59,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Read the notes of an arrangement MIDI clip (`get_arrangement_clip_notes`), add notes (`add_notes_to_arrangement_clip`), and remove the notes in a range (`remove_arrangement_clip_notes`) without recreating the clip.
     * Split an arrangement clip at a beat (`split_arrangement_clip`), move its end (`set_arrangement_clip_end`), or set its start and end markers (`set_arrangement_clip_bounds`) without changing its loop state.
     * See [Arrangement clip notes, trimming and splitting](#arrangement-clip-notes-trimming-and-splitting).
+    * Read, add, move, and remove warp markers on warped arrangement audio clips (`get_clip_warp_markers`, `add_warp_marker`, `move_warp_marker`, `remove_warp_marker`), reading the markers back and reporting before and after. See [Warp markers](#warp-markers).
     * `get_arrangement_info` lists each clip's exact beats (start, end, length), its loop and markers, and the transport loop's start and length in beats.
 
 * **Device and Parameter Control:**
@@ -441,6 +442,19 @@ Live's API has no call that splits an arrangement clip or sets its end. `split_a
 `set_arrangement_loop` reports the loop as Live shows it after the change: Live applies loop changes after the command returns, so the reply is read on Live's next tick, and it warns when Live's loop differs from the one asked for. `start_beat=0` puts the loop at the start of the song.
 
 `create_cue_point` and `delete_cue_point` place or remove Arrangement locators at a 1-based `bar` (with `beat` added as a 0-based beat offset inside that bar, so `bar=82, beat=2` in 4/4 targets beat `326.0`) or at an absolute 0-based `beat` when `bar=0`. Live applies writes to `current_song_time` after the current main-thread tick ends, so both commands move the playhead, wait for Live to apply the requested beat on a later tick before calling `set_or_delete_cue`, and re-read `cue_points` afterwards. `create_cue_point` returns the locator's actual bar, beat (`time`), and name, and fails if the playhead did not move, the cue did not land at the requested beat (removing any stray cue Live placed elsewhere), or the name did not stick. `delete_cue_point` refuses when no cue sits at the requested beat and verifies that only that cue was removed.
+
+---
+
+## Warp Markers
+
+Warp marker tools work on warped arrangement audio clips (1-based `track_index` and `clip_index`):
+
+- `get_clip_warp_markers(track_index, clip_index)` returns the clip's markers as `[{beat_time, sample_time}]` sorted by `beat_time`, where `beat_time` is in clip beats and `sample_time` is in seconds of the audio file.
+- `add_warp_marker(track_index, clip_index, beat_time, sample_time=None)` adds a warp marker via Live's `add_warp_marker`. Omit `sample_time` to place the marker at the clip's current beat-to-sample mapping without shifting timing.
+- `move_warp_marker(track_index, clip_index, beat_time, beat_time_distance)` shifts the marker at `beat_time` by `beat_time_distance` beats via Live's `move_warp_marker`, keeping its `sample_time` pinned to the audio transient.
+- `remove_warp_marker(track_index, clip_index, beat_time)` deletes the marker at `beat_time` via Live's `remove_warp_marker`.
+
+Each mutating tool waits one Live tick, reads the markers back, verifies the change took effect, and returns JSON with `before`, `after`, and the `added`/`moved`/`removed` marker. Non-audio clips, unwarped clips, out-of-range track or clip indices, moves that would cross or reach a neighbouring marker, duplicate beat times, negative or out-of-order `sample_time` values, and missing markers are refused with a clear error before anything changes.
 
 ---
 
