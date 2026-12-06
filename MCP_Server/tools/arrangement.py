@@ -5,6 +5,9 @@ signature) or, when the bar is 0, as a 0-based beat. Cue-point tools also
 accept a 0-based beat offset within *bar* when *bar* > 0.
 """
 
+import json
+from typing import Any
+
 from mcp.server.fastmcp import Context
 
 from MCP_Server import connection
@@ -16,6 +19,7 @@ from MCP_Server.conversions import (
     beat_to_bar,
     optional_to_zero_based,
     to_zero_based,
+    validate_track_indices,
 )
 from MCP_Server.tools.base import ableton_tool
 
@@ -92,7 +96,10 @@ def get_arrangement_info(ctx: Context, track_index: int = 0) -> str:
     Each clip is listed by bar, then on a second line with its exact beats:
     start, end and length in song beats, looping, loop start/end and start/end
     markers in clip time, and whether it is muted. The loop line gives the
-    transport loop's bars, on/off, start beat and length in beats.
+    transport loop's bars, on/off, start beat and length in beats. Tracks
+    currently overridden by a Session View clip are marked
+    ``[OVERRIDDEN BY SESSION]``, and the header notes when Live's Back to
+    Arrangement button is active.
 
     Parameters:
     - track_index: Track number (1-based). 0 = all tracks.
@@ -114,6 +121,8 @@ def get_arrangement_info(ctx: Context, track_index: int = 0) -> str:
         f"Playing: {transport.get('is_playing')} | "
         f"Position: bar {beat_to_bar(transport.get('current_time', 0), num, denom)}",
     ]
+    if transport.get("back_to_arranger"):
+        lines.append("Back to Arrangement: active (Session view is overriding Arrangement)")
     if "loop_enabled" in transport:
         loop_start = transport.get("loop_start", 0)
         loop_length = transport.get("loop_length", 0)
@@ -126,8 +135,9 @@ def get_arrangement_info(ctx: Context, track_index: int = 0) -> str:
     for track in result.get("tracks", []):
         clips = track.get("arrangement_clips", [])
         kind = "MIDI" if track.get("is_midi") else "Audio"
+        override = " [OVERRIDDEN BY SESSION]" if track.get("overridden_by_session") else ""
         lines.append(
-            f"\nTrack {track['index'] + 1}: {track['name']} ({kind}) — {len(clips)} clip(s)"
+            f"\nTrack {track['index'] + 1}: {track['name']} ({kind}) — {len(clips)} clip(s){override}"
         )
         for clip in clips:
             bars = _bar_range(clip.get("start_time", 0), clip.get("end_time", 0), num, denom)
@@ -139,6 +149,80 @@ def get_arrangement_info(ctx: Context, track_index: int = 0) -> str:
             lines.append(f"     {_clip_beats(clip)}")
 
     return "\n".join(lines)
+
+
+def _format_track_refs(rows: Any) -> list[dict[str, Any]]:
+    """Convert Remote Script ``{"index": 0-based, "name": ...}`` rows to 1-based track_index."""
+    formatted: list[dict[str, Any]] = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        idx = row.get("index")
+        entry: dict[str, Any] = {}
+        if isinstance(idx, int) and not isinstance(idx, bool):
+            entry["track_index"] = idx + 1
+        if "name" in row:
+            entry["name"] = row["name"]
+        formatted.append(entry)
+    return formatted
+
+
+@ableton_tool("returning to arrangement")
+def back_to_arrangement(
+    ctx: Context,
+    track_indices: list[int] | None = None,
+) -> str:
+    """Stop playing Session clips, return tracks to the Arrangement, and read state back.
+
+    Returns Arrangement playback control after Session View clips have overridden
+    tracks (turning their Arrangement clips translucent/greyed out). Refuses an
+    out-of-range index before changing anything. When ``track_indices`` is
+    omitted (null), stops playing or triggered Session clips on all tracks and
+    sets ``song.back_to_arranger = False`` (Live's global Back to Arrangement
+    button). When ``track_indices`` is provided, stops playing or triggered
+    Session clips and sets ``track.back_to_arranger = False`` only on those
+    tracks so unselected tracks keep playing in Session View (Live keeps
+    ``song.back_to_arranger`` true while any other track, return track, or
+    master/tempo automation remains overridden; requires Live 12+ per-track
+    ``back_to_arranger`` and refuses before changing anything on older Live
+    versions). Reads the state back after Live commits it.
+
+    Parameters:
+    - track_indices: Optional list of 1-based session track numbers to return
+      to the Arrangement. Omit (null) to return all tracks.
+
+    Returns JSON: ``{ok, back_to_arranger, stopped_tracks, overridden_tracks}``,
+    with 1-based ``track_index`` entries. When ``track_indices`` is omitted,
+    ``ok`` is true when no tracks remain overridden and ``back_to_arranger`` is
+    false; when ``track_indices`` is provided, ``ok`` is true when none of the
+    targeted tracks remain overridden (``back_to_arranger`` is still reported as
+    read back).
+    """
+    zero_based = validate_track_indices(
+        track_indices,
+        empty_hint="omit it to return all tracks to the arrangement",
+    )
+    params: dict[str, Any] = {}
+    if zero_based is not None:
+        params["track_indices"] = zero_based
+
+    result = connection.get_ableton_connection().send_command("back_to_arrangement", params)
+    back_to_arranger = bool(result.get("back_to_arranger", False))
+    stopped_tracks = _format_track_refs(result.get("stopped_tracks"))
+    overridden_tracks = _format_track_refs(result.get("overridden_tracks"))
+
+    if zero_based is None:
+        ok = not overridden_tracks and not back_to_arranger
+    else:
+        requested = {zi + 1 for zi in zero_based}
+        ok = not any(t.get("track_index") in requested for t in overridden_tracks)
+    payload = {
+        "ok": ok,
+        "back_to_arranger": back_to_arranger,
+        "stopped_tracks": stopped_tracks,
+        "overridden_tracks": overridden_tracks,
+    }
+    return json.dumps(payload, indent=2)
 
 
 @ableton_tool("getting cue points")

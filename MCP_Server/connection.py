@@ -84,6 +84,7 @@ MODIFYING_COMMANDS = (
     "set_take_lane_name",
     "comp_take_lane_region",
     "load_set_track",
+    "back_to_arrangement",
 )
 
 

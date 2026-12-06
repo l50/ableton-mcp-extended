@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from MCP_Server.conversions import (  # noqa: E402
     optional_to_zero_based,
     to_zero_based,
+    validate_track_indices,
 )
 
 
@@ -77,3 +78,31 @@ class TestOptionalToZeroBased:
         # The error message should include the custom field name for debugging
         with pytest.raises(ValueError, match="chain_index"):
             optional_to_zero_based(-1, "chain_index")
+
+
+class TestValidateTrackIndices:
+    def test_none_returns_none(self):
+        assert validate_track_indices(None) is None
+
+    def test_converts_and_deduplicates_preserving_order(self):
+        assert validate_track_indices([3, 1, 3, 2]) == [2, 0, 1]
+        assert validate_track_indices((2, 1)) == [1, 0]
+
+    def test_empty_list_includes_custom_hint(self):
+        with pytest.raises(ValueError, match="must not be empty; custom hint"):
+            validate_track_indices([], empty_hint="custom hint")
+
+    @pytest.mark.parametrize("bad", ["1", 1, {1}])
+    def test_rejects_non_sequence(self, bad):
+        with pytest.raises(ValueError, match="must be a list"):
+            validate_track_indices(bad)
+
+    @pytest.mark.parametrize("bad", [[True], [False], ["1"], [1.5]])
+    def test_rejects_non_int_and_bool_entries(self, bad):
+        with pytest.raises(ValueError, match="1-based integers"):
+            validate_track_indices(bad)
+
+    @pytest.mark.parametrize("bad", [[0], [-1], [1, 0]])
+    def test_rejects_non_positive_entries(self, bad):
+        with pytest.raises(ValueError, match="1-based"):
+            validate_track_indices(bad)
