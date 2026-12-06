@@ -344,9 +344,10 @@ def set_tracks_state(
     the whole batch and lists every problem, so a batch is never half
     applied; if Live rejects a write part-way, the earlier changes are
     restored. Use dry_run=True to show which tracks would change first.
-    If applying the batch also changes tracks not in the batch because of a
-    multi-track selection, the default (allow_linked=False) restores all tracks
-    and fails; with allow_linked=True the reply includes linked_changes.
+    If a write also changes another track because of a multi-track selection
+    (including another track in the batch), the default (allow_linked=False)
+    refuses or restores all tracks and fails; with allow_linked=True the reply
+    includes linked_changes.
 
     Parameters:
     - changes: List of objects. Each names one track with track_index

@@ -296,6 +296,8 @@ case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track n
 `Kick, Sub` is refused as ambiguous. Avoid
 renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
 
+---
+
 ## Multi-track selection and linked mixer changes
 
 When multiple tracks are selected together in Live, changing a mixer control on one selected track moves every selected track together. To prevent silent side effects, `set_track_volume`, `set_track_panning`, `set_track_mute`, `set_track_solo`, `set_track_arm`, `set_track_input`, `set_track_monitoring` and `set_tracks_state` accept an optional `allow_linked` flag (default `False`):

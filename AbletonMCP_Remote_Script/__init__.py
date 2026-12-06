@@ -2119,8 +2119,9 @@ class AbletonMCP(ControlSurface):
         Every entry is resolved and validated before anything is written; any
         problem rejects the whole batch with every problem listed. With
         dry_run=True nothing is written and the resolved targets are
-        returned. If Live rejects a write part-way, every track in the batch
-        is restored to its earlier state before the error is raised.
+        returned. If Live rejects a write part-way, or if a write moves
+        another track without allow_linked=True, every affected track is
+        restored to its earlier state before the error is raised.
         """
         try:
             changes = params.get("changes")
