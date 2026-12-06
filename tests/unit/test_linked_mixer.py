@@ -3,9 +3,9 @@
 Models Ableton Live's linked multi-selection behaviour on a fake Song:
 writing a mixer parameter (volume, panning, or track-strip state when enabled)
 on one track of a multi-track selection applies the same change to every other
-selected track. Covers both direct selection detection (is_part_of_selection /
-song.view.selected_tracks) and the before/after snapshot + restore fallback,
-automated parameters, return tracks, and end-to-end MCP tool replies.
+selected track. Covers both direct selection detection (is_part_of_selection)
+and the before/after snapshot + restore fallback, automated parameters, return
+tracks, and end-to-end MCP tool replies.
 """
 
 import json
@@ -317,7 +317,6 @@ class LinkedSong:
         returns=(),
         multi_selected=(),
         expose_is_part_of_selection=True,
-        expose_view_selected_tracks=False,
         link_track_state=False,
     ):
         self.tracks = list(tracks)
@@ -335,10 +334,7 @@ class LinkedSong:
             if self.multi_selected
             else (self.tracks[0] if self.tracks else None)
         )
-        view_attrs = {"selected_track": selected_primary}
-        if expose_view_selected_tracks:
-            view_attrs["selected_tracks"] = list(self.multi_selected)
-        self.view = types.SimpleNamespace(**view_attrs)
+        self.view = types.SimpleNamespace(selected_track=selected_primary)
 
 
 def _make_script(song):
@@ -408,25 +404,6 @@ class TestLinkedTrackVolume:
         assert a.mixer_device.volume.value == pytest.approx(0.70)
         assert b.mixer_device.volume.value == pytest.approx(0.715)
 
-    def test_multi_selected_refuses_before_writing_via_view_selected_tracks(self):
-        a = LinkedTrack("Track A", volume=0.70)
-        b = LinkedTrack("Track B", volume=0.715)
-        song = LinkedSong(
-            [a, b],
-            multi_selected=[a, b],
-            expose_is_part_of_selection=False,
-            expose_view_selected_tracks=True,
-        )
-        bridge = _RemoteScriptBridge(_make_script(song))
-
-        with patch.object(connection, "get_ableton_connection", return_value=bridge):
-            reply = tools.tracks.set_track_volume(CTX, track_index=1, volume=0.4075)
-
-        assert "is part of a multi-track selection" in reply
-        assert a.mixer_device.volume.writes == []
-        assert a.mixer_device.volume.value == pytest.approx(0.70)
-        assert b.mixer_device.volume.value == pytest.approx(0.715)
-
     def test_snapshot_fallback_restores_all_tracks_and_raises_when_selection_api_absent(self):
         a = LinkedTrack("Track A", volume=0.70)
         b = LinkedTrack("Track B", volume=0.715)
@@ -434,7 +411,6 @@ class TestLinkedTrackVolume:
             [a, b],
             multi_selected=[a, b],
             expose_is_part_of_selection=False,
-            expose_view_selected_tracks=False,
         )
         bridge = _RemoteScriptBridge(_make_script(song))
 
@@ -903,6 +879,260 @@ class TestLinkedTrackStripSetters:
         script._apply_track_change = _apply_then_jam
         with pytest.raises(RuntimeError, match="could not confirm"):
             script._set_tracks_state({"changes": [{"track_index": 0, "mute": True}]})
+
+    def test_exclusive_solo_restores_previously_soloed_track_on_linked_rollback(self):
+        a = LinkedTrack("Track A", solo=False)
+        b = LinkedTrack("Track B", solo=False)
+        c = LinkedTrack("Track C", solo=True)
+        song = LinkedSong([a, b, c], multi_selected=[a, b], link_track_state=True)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused = tools.recording.set_track_solo(
+                CTX, track_index=1, solo=True, exclusive=True
+            )
+
+        assert "is part of a multi-track selection" in refused
+        assert "restored to their original values" in refused
+        assert a.solo is False
+        assert b.solo is False
+        assert c.solo is True
+
+    def test_exclusive_solo_restores_both_linked_tracks_when_both_started_soloed(self):
+        a = LinkedTrack("Track A", solo=True)
+        b = LinkedTrack("Track B", solo=True)
+        c = LinkedTrack("Track C", solo=False)
+        song = LinkedSong([a, b, c], multi_selected=[a, b], link_track_state=True)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused = tools.recording.set_track_solo(
+                CTX, track_index=1, solo=True, exclusive=True
+            )
+
+        assert "is part of a multi-track selection" in refused
+        assert "restored to their original values" in refused
+        assert a.solo is True
+        assert b.solo is True
+        assert c.solo is False
+
+    def test_exclusive_arm_restores_previously_armed_track_on_linked_rollback(self):
+        a = LinkedTrack("Track A", arm=False)
+        b = LinkedTrack("Track B", arm=False)
+        c = LinkedTrack("Track C", arm=True)
+        song = LinkedSong([a, b, c], multi_selected=[a, b], link_track_state=True)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused = tools.recording.set_track_arm(
+                CTX, track_index=1, arm=True, exclusive=True
+            )
+
+        assert "is part of a multi-track selection" in refused
+        assert "restored to their original values" in refused
+        assert a.arm is False
+        assert b.arm is False
+        assert c.arm is True
+
+    def test_exclusive_arm_restores_both_linked_tracks_when_both_started_armed(self):
+        a = LinkedTrack("Track A", arm=True)
+        b = LinkedTrack("Track B", arm=True)
+        c = LinkedTrack("Track C", arm=False)
+        song = LinkedSong([a, b, c], multi_selected=[a, b], link_track_state=True)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused = tools.recording.set_track_arm(
+                CTX, track_index=1, arm=True, exclusive=True
+            )
+
+        assert "is part of a multi-track selection" in refused
+        assert "restored to their original values" in refused
+        assert a.arm is True
+        assert b.arm is True
+        assert c.arm is False
+
+    def test_set_tracks_state_batch_does_not_blame_unselected_track(self):
+        a = LinkedTrack("Track A", solo=False)
+        b = LinkedTrack("Track B", solo=False)
+        c = LinkedTrack("Track C", mute=False)
+        song = LinkedSong([a, b, c], multi_selected=[a, b], link_track_state=False)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            ok_reply = json.loads(
+                tools.recording.set_tracks_state(
+                    CTX,
+                    changes=[
+                        {"track_index": 3, "mute": True},
+                        {"track_index": 1, "solo": True},
+                    ],
+                )
+            )
+        assert ok_reply["ok"] is True
+        assert c.mute is True and a.solo is True and b.solo is False
+
+        c._mute = False
+        a._solo = False
+        song._link_track_state = True
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused = tools.recording.set_tracks_state(
+                CTX,
+                changes=[
+                    {"track_index": 3, "mute": True},
+                    {"track_index": 1, "solo": True},
+                ],
+            )
+        assert "'Track A' (track 1)" in refused
+        assert "'Track B' (track 2)" in refused
+        assert "'Track C'" not in refused
+        assert c.mute is False and a.solo is False and b.solo is False
+
+    def test_set_tracks_state_both_selected_tracks_in_batch_refused_and_reported(self):
+        a = LinkedTrack("Track A", mute=False, solo=False)
+        b = LinkedTrack("Track B", mute=False, solo=False)
+        song = LinkedSong([a, b], multi_selected=[a, b], link_track_state=True)
+        bridge = _RemoteScriptBridge(_make_script(song))
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            refused_pre = tools.recording.set_tracks_state(
+                CTX,
+                changes=[
+                    {"track_index": 1, "mute": True},
+                    {"track_index": 2, "mute": False},
+                ],
+            )
+        assert "is part of a multi-track selection" in refused_pre
+        assert a.mute is False and b.mute is False
+
+        song_fallback = LinkedSong(
+            [LinkedTrack("Track A", mute=False, solo=False),
+             LinkedTrack("Track B", mute=False, solo=False)],
+            multi_selected=[],
+            expose_is_part_of_selection=False,
+            link_track_state=True,
+        )
+        song_fallback.multi_selected = list(song_fallback.tracks)
+        bridge_fallback = _RemoteScriptBridge(_make_script(song_fallback))
+        with patch.object(connection, "get_ableton_connection", return_value=bridge_fallback):
+            refused_clobber = tools.recording.set_tracks_state(
+                CTX,
+                changes=[
+                    {"track_index": 1, "mute": True},
+                    {"track_index": 2, "mute": False},
+                ],
+            )
+            refused_ortho = tools.recording.set_tracks_state(
+                CTX,
+                changes=[
+                    {"track_index": 1, "mute": True},
+                    {"track_index": 2, "solo": True},
+                ],
+            )
+        assert "restored to their original values" in refused_clobber
+        assert "restored to their original values" in refused_ortho
+        assert all(t.mute is False and t.solo is False for t in song_fallback.tracks)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            allowed_clobber = json.loads(
+                tools.recording.set_tracks_state(
+                    CTX,
+                    changes=[
+                        {"track_index": 1, "mute": True},
+                        {"track_index": 2, "mute": False},
+                    ],
+                    allow_linked=True,
+                )
+            )
+        assert allowed_clobber["ok"] is True
+        assert [row["track_name"] for row in allowed_clobber["linked_changes"]] == [
+            "Track A",
+            "Track B",
+        ]
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            allowed_ortho = json.loads(
+                tools.recording.set_tracks_state(
+                    CTX,
+                    changes=[
+                        {"track_index": 1, "mute": True},
+                        {"track_index": 2, "solo": True},
+                    ],
+                    allow_linked=True,
+                )
+            )
+        assert allowed_ortho["ok"] is True
+        assert [row["track_name"] for row in allowed_ortho["linked_changes"]] == [
+            "Track A",
+            "Track B",
+        ]
+        assert a.mute is True and a.solo is True
+        assert b.mute is True and b.solo is True
+
+    def test_input_write_exception_surfaces_unconfirmed_linked_peer_drift(self):
+        a = LinkedTrack("Track A", input_type="Ext. In", input_channel="1")
+        b = LinkedTrack("Track B", input_type="No Input", input_channel=None)
+        song = LinkedSong([a, b], multi_selected=[a, b], link_track_state=True)
+        script = _make_script(song)
+
+        with pytest.raises(RuntimeError, match="could not confirm"):
+            script._set_track_input(
+                {
+                    "track_index": 0,
+                    "input_type": "No Input",
+                    "input_channel": "99",
+                    "allow_linked": True,
+                }
+            )
+
+    def test_set_tracks_state_exception_rollback_verifies_restored_state(self):
+        a = LinkedTrack("Track A", input_type="Ext. In", input_channel="1")
+        b = LinkedTrack("Track B", input_type="No Input", input_channel=None)
+        song = LinkedSong([a, b], multi_selected=[a, b], link_track_state=True)
+        script = _make_script(song)
+
+        with pytest.raises(RuntimeError) as excinfo:
+            script._set_tracks_state(
+                {
+                    "changes": [
+                        {
+                            "track_index": 0,
+                            "input_type": "No Input",
+                            "input_channel": "99",
+                        }
+                    ],
+                    "allow_linked": True,
+                }
+            )
+        message = str(excinfo.value)
+        assert "except:" in message
+        assert "'Track A' (track 1)" in message
+
+    def test_mixer_param_write_exception_restores_drifted_peer(self):
+        a = LinkedTrack("Track A", volume=0.70)
+        b = LinkedTrack("Track B", volume=0.75)
+        song = LinkedSong(
+            [a, b],
+            multi_selected=[a, b],
+            expose_is_part_of_selection=False,
+        )
+        script = _make_script(song)
+
+        class _FailingLinkedParam(LinkedParam):
+            @LinkedParam.value.setter
+            def value(self, new_val):
+                LinkedParam.value.fset(self, new_val)
+                if not getattr(self, "_restoring", False):
+                    self._restoring = True
+                    raise RuntimeError("Live rejected write")
+
+        a.mixer_device.volume = _FailingLinkedParam(
+            "Track Volume", a, "volume", value=0.70, is_volume=True
+        )
+        with pytest.raises(RuntimeError, match="Live rejected write"):
+            script._set_track_volume(0, 0.50)
+        assert a.mixer_device.volume.value == pytest.approx(0.70)
+        assert b.mixer_device.volume.value == pytest.approx(0.75)
 
 
 # ── Label / formatting edge cases ────────────────────────────────────
