@@ -82,6 +82,8 @@ METER_MAX_SAMPLES = 1000
 CUE_TIME_TOLERANCE = 0.01
 CUE_PLAYHEAD_TOLERANCE = 1e-3
 CUE_SETTLE_MAX_TICKS = 15
+# Normalized parameter delta below this counts as unchanged (float32 jitter).
+MIXER_CHANGE_TOLERANCE = 1e-5
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -549,11 +551,15 @@ class AbletonMCP(ControlSurface):
                         elif command_type == "set_track_volume":
                             ti = params.get("track_index", 0)
                             volume = params.get("volume", 0.85)
-                            result = self._set_track_volume(ti, volume)
+                            allow_linked = bool(params.get("allow_linked", False))
+                            result = self._set_track_volume(
+                                ti, volume, allow_linked)
                         elif command_type == "set_track_panning":
                             ti = params.get("track_index", 0)
                             panning = params.get("panning", 0.0)
-                            result = self._set_track_panning(ti, panning)
+                            allow_linked = bool(params.get("allow_linked", False))
+                            result = self._set_track_panning(
+                                ti, panning, allow_linked)
                         elif command_type == "set_track_mute":
                             result = self._set_track_mute(params)
                         elif command_type == "set_track_solo":
@@ -1012,60 +1018,255 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error getting track volume: " + str(e))
             raise
 
+    def _format_param_display(self, param, value):
+        """Return Live's formatted readout (e.g. '-6.0 dB') for *value*, or None."""
+        try:
+            return str(param.str_for_value(value))
+        except Exception:
+            return None
+
     def _add_volume_display(self, result, vol_param):
         """Add Live's own fader readout (e.g. "-6.0 dB") to *result* when available."""
-        try:
-            result["volume_display"] = str(vol_param.str_for_value(vol_param.value))
-        except Exception:
-            pass
+        display = self._format_param_display(vol_param, vol_param.value)
+        if display is not None:
+            result["volume_display"] = display
 
-    def _set_track_volume(self, track_index, volume):
+    def _all_mixer_tracks(self):
+        """Return session tracks, return tracks, and master track when present."""
+        tracks = list(self._song.tracks) + list(self._song.return_tracks)
+        master = self._safe_attr(self._song, "master_track")
+        if master is not None and not any(t == master for t in tracks):
+            tracks.append(master)
+        return tracks
+
+    def _selected_tracks(self):
+        """Return tracks in the active selection if Live's API exposes multi-selection.
+
+        Reads Track.is_part_of_selection (Live's LOM property on Track).
+        Returns None when the property is not exposed by the Live object model.
+        """
+        pool = self._all_mixer_tracks()
+        exposed = False
+        selected = []
+        for track in pool:
+            flag = self._safe_attr(track, "is_part_of_selection")
+            if isinstance(flag, (bool, int)):
+                exposed = True
+                if flag:
+                    selected.append(track)
+        if exposed:
+            return selected
+        return None
+
+    def _other_selected_tracks(self, target_track):
+        """Return other selected tracks when *target_track* is in a multi-selection."""
+        selected = self._selected_tracks()
+        if not selected or len(selected) <= 1:
+            return []
+        if not any(target_track == s for s in selected):
+            return []
+        return [s for s in selected if s != target_track]
+
+    def _describe_mixer_track(self, track):
+        index = self._index_of(track, self._song.tracks)
+        if index is not None:
+            return "'{0}' (track {1})".format(track.name, index + 1)
+        index = self._index_of(track, self._song.return_tracks)
+        if index is not None:
+            return "'{0}' (return {1})".format(
+                track.name, self._return_track_label(index))
+        return "'{0}' (master)".format(track.name)
+
+    def _multi_selection_error(self, target, others, param_label=None,
+                               restored=None, unconfirmed=None):
+        """Build a clear error naming the target and other affected tracks."""
+        target_desc = self._describe_mixer_track(target)
+        others_desc = ", ".join(self._describe_mixer_track(t) for t in others)
+        if restored is None:
+            return (
+                "Track {0} is part of a multi-track selection with {1}; "
+                "deselect first or pass allow_linked=true"
+            ).format(target_desc, others_desc)
+        if restored:
+            return (
+                "Track {0} is part of a multi-track selection — setting {1} "
+                "also moved {2}; all tracks were restored to their original "
+                "values. Deselect first or pass allow_linked=true"
+            ).format(target_desc, param_label, others_desc)
+        return (
+            "Track {0} is part of a multi-track selection — setting {1} "
+            "also moved {2}, and restoring original values could not confirm: "
+            "{3}. Deselect first or pass allow_linked=true"
+        ).format(target_desc, param_label, others_desc,
+                 "; ".join(unconfirmed or ()))
+
+    def _mixer_param(self, track, attr):
+        """Return a numeric MixerDevice parameter on *track*, or None."""
+        mixer = self._safe_attr(track, "mixer_device")
+        if mixer is None:
+            return None
+        param = self._safe_attr(mixer, attr)
+        if param is None:
+            return None
+        val = self._safe_attr(param, "value")
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        return param
+
+    def _snapshot_mixer_params(self, attr, include_display=False):
+        """Snapshot (track, param, value, display) across all tracks."""
+        snapshot = []
+        for track in self._all_mixer_tracks():
+            param = self._mixer_param(track, attr)
+            if param is None:
+                continue
+            val = float(param.value)
+            display = (self._format_param_display(param, val)
+                       if include_display else None)
+            snapshot.append((track, param, val, display))
+        return snapshot
+
+    def _linked_entry(self, track, target_tracks, before_val, after_val,
+                      before_disp=None, after_disp=None):
+        entry = {
+            "track": self._track_ref(track),
+            "track_name": track.name,
+            "is_target": any(track == t for t in target_tracks),
+            "before": before_val,
+            "after": after_val,
+        }
+        if before_disp is not None:
+            entry["before_display"] = before_disp
+        if after_disp is not None:
+            entry["after_display"] = after_disp
+        return entry
+
+    def _restore_mixer_params(self, snapshot, target_track):
+        """Restore snapshotted mixer parameters and return any unconfirmed diffs.
+
+        Restores the target track first so Live's linked multi-selection moves
+        other selected tracks back together, then fixes any remaining drift
+        and verifies every snapshotted track matches its original value.
+        """
+        for track, param, orig_val, _ in snapshot:
+            if track == target_track:
+                try:
+                    if abs(float(param.value) - orig_val) > MIXER_CHANGE_TOLERANCE:
+                        param.value = orig_val
+                except Exception:
+                    pass
+                break
+        for track, param, orig_val, _ in snapshot:
+            try:
+                if abs(float(param.value) - orig_val) > MIXER_CHANGE_TOLERANCE:
+                    param.value = orig_val
+            except Exception:
+                pass
+        unconfirmed = []
+        for track, param, orig_val, _ in snapshot:
+            try:
+                now = float(param.value)
+            except Exception as e:
+                unconfirmed.append("{0} (unreadable: {1})".format(
+                    self._describe_mixer_track(track), e))
+                continue
+            if abs(now - orig_val) > MIXER_CHANGE_TOLERANCE:
+                unconfirmed.append("{0} (was {1:.4f}, now {2:.4f})".format(
+                    self._describe_mixer_track(track), orig_val, now))
+        return unconfirmed
+
+    def _set_mixer_param(self, track_index, value, attr, param_label,
+                         allow_linked=False, include_display=False):
+        """Write a MixerDevice parameter with multi-track selection protection."""
+        all_tracks = list(self._song.tracks) + list(self._song.return_tracks)
+        if track_index < 0 or track_index >= len(all_tracks):
+            raise IndexError("Track index {0} out of range (0-{1})".format(
+                track_index, len(all_tracks) - 1))
+        track = all_tracks[track_index]
+        param = getattr(track.mixer_device, attr)
+        clamped = max(param.min, min(param.max, float(value)))
+
+        if not allow_linked:
+            others = [t for t in self._other_selected_tracks(track)
+                      if self._mixer_param(t, attr) is not None]
+            if others:
+                raise ValueError(self._multi_selection_error(track, others))
+
+        snapshot = self._snapshot_mixer_params(
+            attr, include_display=include_display)
+        try:
+            param.value = clamped
+        except Exception as exc:
+            unconfirmed = self._restore_mixer_params(snapshot, track)
+            if unconfirmed:
+                raise RuntimeError(
+                    "Failed to restore original values after error ({0}); "
+                    "could not confirm: {1}".format(
+                        exc, "; ".join(unconfirmed)))
+            raise
+
+        changed = []
+        other_tracks = []
+        for t, p, before_val, before_disp in snapshot:
+            after_val = float(p.value)
+            if abs(after_val - before_val) > MIXER_CHANGE_TOLERANCE:
+                after_disp = (self._format_param_display(p, after_val)
+                              if include_display else None)
+                changed.append(self._linked_entry(
+                    t, [track], before_val, after_val,
+                    before_disp, after_disp))
+                if t != track:
+                    other_tracks.append(t)
+
+        if other_tracks and not allow_linked:
+            unconfirmed = self._restore_mixer_params(snapshot, track)
+            if unconfirmed:
+                raise RuntimeError(self._multi_selection_error(
+                    track, other_tracks, param_label=param_label,
+                    restored=False, unconfirmed=unconfirmed))
+            raise ValueError(self._multi_selection_error(
+                track, other_tracks, param_label=param_label, restored=True))
+
+        result = {
+            "track_name": track.name,
+            attr: param.value,
+        }
+        if include_display:
+            self._add_volume_display(result, param)
+        if other_tracks:
+            result["linked_changes"] = changed
+        return result
+
+    def _set_track_volume(self, track_index, volume, allow_linked=False):
         """Set the mixer fader volume for a track.
-        
+
         Args:
             track_index: 0-based track index (includes return tracks after session tracks)
             volume: normalized 0.0 (silence) to 1.0 (max). 0.85 = 0dB unity gain.
+            allow_linked: if True, allow multi-selected tracks to move together
+                and report every changed track in ``linked_changes``.
         """
         try:
-            all_tracks = list(self._song.tracks) + list(self._song.return_tracks)
-            if track_index < 0 or track_index >= len(all_tracks):
-                raise IndexError("Track index {0} out of range (0-{1})".format(
-                    track_index, len(all_tracks) - 1))
-            track = all_tracks[track_index]
-            vol_param = track.mixer_device.volume
-            # Clamp to valid range
-            clamped = max(vol_param.min, min(vol_param.max, float(volume)))
-            vol_param.value = clamped
-            result = {
-                "track_name": track.name,
-                "volume": vol_param.value,
-            }
-            self._add_volume_display(result, vol_param)
-            return result
+            return self._set_mixer_param(
+                track_index, volume, "volume", "volume",
+                allow_linked=allow_linked, include_display=True)
         except Exception as e:
             self.log_message("Error setting track volume: " + str(e))
             raise
 
-    def _set_track_panning(self, track_index, panning):
+    def _set_track_panning(self, track_index, panning, allow_linked=False):
         """Set the mixer panning for a track.
-        
+
         Args:
             track_index: 0-based track index
             panning: -1.0 (full left) to +1.0 (full right), 0.0 = center
+            allow_linked: if True, allow multi-selected tracks to move together
+                and report every changed track in ``linked_changes``.
         """
         try:
-            all_tracks = list(self._song.tracks) + list(self._song.return_tracks)
-            if track_index < 0 or track_index >= len(all_tracks):
-                raise IndexError("Track index {0} out of range (0-{1})".format(
-                    track_index, len(all_tracks) - 1))
-            track = all_tracks[track_index]
-            pan_param = track.mixer_device.panning
-            clamped = max(pan_param.min, min(pan_param.max, float(panning)))
-            pan_param.value = clamped
-            return {
-                "track_name": track.name,
-                "panning": pan_param.value,
-            }
+            return self._set_mixer_param(
+                track_index, panning, "panning", "panning",
+                allow_linked=allow_linked, include_display=False)
         except Exception as e:
             self.log_message("Error setting track panning: " + str(e))
             raise
@@ -1417,18 +1618,128 @@ class AbletonMCP(ControlSurface):
 
     # Recording-safety command implementations
 
+    def _restore_track_state_snapshot(self, snapshot, target, read_fn,
+                                      restore_fn, format_fn=None):
+        """Restore snapshotted track state, target first, and return unconfirmed diffs."""
+        for t, orig_raw, _ in snapshot:
+            if t == target:
+                try:
+                    if read_fn(t) != orig_raw:
+                        restore_fn(t, orig_raw)
+                except Exception:
+                    pass
+                break
+        for t, orig_raw, _ in snapshot:
+            try:
+                if read_fn(t) != orig_raw:
+                    restore_fn(t, orig_raw)
+            except Exception:
+                pass
+        unconfirmed = []
+        for t, orig_raw, orig_fmt in snapshot:
+            try:
+                now_raw = read_fn(t)
+            except Exception as e:
+                unconfirmed.append("{0} (unreadable: {1})".format(
+                    self._describe_mixer_track(t), e))
+                continue
+            if now_raw != orig_raw:
+                now_fmt = (format_fn(t, now_raw)
+                           if format_fn is not None else now_raw)
+                unconfirmed.append("{0} (was {1!r}, now {2!r})".format(
+                    self._describe_mixer_track(t), orig_fmt, now_fmt))
+        return unconfirmed
+
+    def _guard_track_state_write(self, target, pool, label, allow_linked,
+                                 read_fn, write_fn, restore_fn,
+                                 format_fn=None, expected_other_fn=None):
+        """Snapshot *pool* around *write_fn*; restore or report linked changes.
+
+        Returns a ``linked_changes`` list when at least one non-target track
+        deviated from its expected value and *allow_linked* is True, or None
+        when only expected changes occurred. Raises ValueError/RuntimeError
+        when another track changed unexpectedly without *allow_linked*.
+        """
+        snapshot = []
+        for t in pool:
+            raw = read_fn(t)
+            fmt = format_fn(t, raw) if format_fn is not None else raw
+            snapshot.append((t, raw, fmt))
+        try:
+            write_fn()
+        except Exception as exc:
+            unconfirmed = self._restore_track_state_snapshot(
+                snapshot, target, read_fn, restore_fn, format_fn)
+            if unconfirmed:
+                raise RuntimeError(
+                    "Failed to restore original values after error ({0}); "
+                    "could not confirm: {1}".format(
+                        exc, "; ".join(unconfirmed)))
+            raise
+
+        changed = []
+        other_tracks = []
+        for t, orig_raw, orig_fmt in snapshot:
+            now_raw = read_fn(t)
+            if t == target:
+                if now_raw != orig_raw:
+                    now_fmt = (format_fn(t, now_raw)
+                               if format_fn is not None else now_raw)
+                    changed.append(self._linked_entry(
+                        t, [target], orig_fmt, now_fmt))
+            else:
+                expected_raw = (expected_other_fn(t, orig_raw)
+                                if expected_other_fn is not None else orig_raw)
+                if now_raw != expected_raw:
+                    now_fmt = (format_fn(t, now_raw)
+                               if format_fn is not None else now_raw)
+                    changed.append(self._linked_entry(
+                        t, [target], orig_fmt, now_fmt))
+                    other_tracks.append(t)
+
+        if not other_tracks:
+            return None
+
+        if not allow_linked:
+            unconfirmed = self._restore_track_state_snapshot(
+                snapshot, target, read_fn, restore_fn, format_fn)
+            if unconfirmed:
+                raise RuntimeError(self._multi_selection_error(
+                    target, other_tracks, param_label=label,
+                    restored=False, unconfirmed=unconfirmed))
+            raise ValueError(self._multi_selection_error(
+                target, other_tracks, param_label=label, restored=True))
+
+        return changed
+
     def _set_track_mute(self, params):
         """Mute or unmute a track or return track."""
         try:
             track = self._resolve_track(params, allow_returns=True)
-            track.mute = bool(params.get("mute", True))
-            return {
+            mute = bool(params.get("mute", True))
+            allow_linked = bool(params.get("allow_linked", False))
+            pool = list(self._song.tracks) + list(self._song.return_tracks)
+            if not allow_linked:
+                others = [t for t in self._other_selected_tracks(track)
+                          if any(t == p for p in pool)]
+                if others:
+                    raise ValueError(self._multi_selection_error(track, others))
+            linked = self._guard_track_state_write(
+                track, pool, "mute", allow_linked,
+                read_fn=lambda t: bool(self._safe_attr(t, "mute", False)),
+                write_fn=lambda: setattr(track, "mute", mute),
+                restore_fn=lambda t, v: setattr(t, "mute", v),
+            )
+            result = {
                 "track": self._track_ref(track),
                 "mute": bool(track.mute),
                 "solo": bool(self._safe_attr(track, "solo", False)),
                 "muted_via_solo": bool(
                     self._safe_attr(track, "muted_via_solo", False)),
             }
+            if linked is not None:
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting track mute: " + str(e))
             raise
@@ -1442,20 +1753,41 @@ class AbletonMCP(ControlSurface):
         try:
             track = self._resolve_track(params, allow_returns=True)
             solo = bool(params.get("solo", True))
-            unsoloed = []
-            if solo and params.get("exclusive", False):
-                pool = list(self._song.tracks) + list(self._song.return_tracks)
-                for other in pool:
-                    if other != track and self._safe_attr(other, "solo",
-                                                              False):
+            allow_linked = bool(params.get("allow_linked", False))
+            pool = list(self._song.tracks) + list(self._song.return_tracks)
+            exclusive_clear = solo and bool(params.get("exclusive", False))
+            previously_soloed = (
+                [other for other in pool
+                 if other != track and self._safe_attr(other, "solo", False)]
+                if exclusive_clear else []
+            )
+
+            def _write_solo():
+                for other in previously_soloed:
+                    if self._safe_attr(other, "solo", False):
                         other.solo = False
-                        unsoloed.append(other.name)
-            track.solo = solo
-            return {
+                track.solo = solo
+
+            linked = self._guard_track_state_write(
+                track, pool, "solo", allow_linked,
+                read_fn=lambda t: bool(self._safe_attr(t, "solo", False)),
+                write_fn=_write_solo,
+                restore_fn=lambda t, v: setattr(t, "solo", v),
+                expected_other_fn=(
+                    (lambda _t, _orig: False) if exclusive_clear else None),
+            )
+            unsoloed = [
+                other.name for other in previously_soloed
+                if not self._safe_attr(other, "solo", False)
+            ]
+            result = {
                 "track": self._track_ref(track),
                 "solo": bool(track.solo),
                 "unsoloed": unsoloed,
             }
+            if linked is not None:
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting track solo: " + str(e))
             raise
@@ -1471,20 +1803,39 @@ class AbletonMCP(ControlSurface):
         try:
             track = self._resolve_track(params)
             arm = bool(params.get("arm", True))
+            allow_linked = bool(params.get("allow_linked", False))
             self._require_armable(track)
             if arm and self._safe_attr(track, "is_frozen", False):
                 raise ValueError(
                     "Track '{0}' is frozen; unfreeze it before "
                     "arming".format(track.name))
-            disarmed = []
-            if arm and params.get("exclusive", False):
-                for other in self._song.tracks:
-                    if (other != track and self._can_arm(other)
-                            and self._safe_attr(other, "arm", False)):
+            armable_pool = [t for t in self._song.tracks if self._can_arm(t)]
+            exclusive_clear = arm and bool(params.get("exclusive", False))
+            previously_armed = (
+                [other for other in armable_pool
+                 if other != track and self._safe_attr(other, "arm", False)]
+                if exclusive_clear else []
+            )
+
+            def _write_arm():
+                for other in previously_armed:
+                    if self._safe_attr(other, "arm", False):
                         other.arm = False
-                        disarmed.append(other.name)
-            track.arm = arm
-            return {
+                track.arm = arm
+
+            linked = self._guard_track_state_write(
+                track, armable_pool, "arm", allow_linked,
+                read_fn=lambda t: bool(self._safe_attr(t, "arm", False)),
+                write_fn=_write_arm,
+                restore_fn=lambda t, v: setattr(t, "arm", v),
+                expected_other_fn=(
+                    (lambda _t, _orig: False) if exclusive_clear else None),
+            )
+            disarmed = [
+                other.name for other in previously_armed
+                if not self._safe_attr(other, "arm", False)
+            ]
+            result = {
                 "track": self._track_ref(track),
                 "arm": bool(track.arm),
                 "implicit_arm": bool(
@@ -1494,6 +1845,9 @@ class AbletonMCP(ControlSurface):
                 "disarmed": disarmed,
                 "warnings": self._arm_warnings(track),
             }
+            if linked is not None:
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting track arm: " + str(e))
             raise
@@ -1530,10 +1884,59 @@ class AbletonMCP(ControlSurface):
             track = self._resolve_track(params)
             input_type = str(params.get("input_type") or "")
             input_channel = str(params.get("input_channel") or "")
+            allow_linked = bool(params.get("allow_linked", False))
             if not input_type:
                 raise ValueError("input_type is required")
             self._require_input_routing(track)
-            self._apply_input(track, input_type, input_channel)
+            pool = [t for t in self._song.tracks
+                    if not self._is_group(t)
+                    and hasattr(t, "available_input_routing_types")]
+            if not allow_linked:
+                target_kind = self._track_kind(track)
+                others = [t for t in self._other_selected_tracks(track)
+                          if any(t == p for p in pool)
+                          and self._track_kind(t) == target_kind]
+                if others:
+                    raise ValueError(self._multi_selection_error(track, others))
+
+            def _read_input(t):
+                return (
+                    self._routing_name(self._safe_attr(t, "input_routing_type")),
+                    self._routing_name(self._safe_attr(t, "input_routing_channel")),
+                )
+
+            def _restore_input(t, orig):
+                orig_type, orig_chan = orig
+                if orig_type:
+                    matched_type = self._match_routing(
+                        list(self._safe_attr(
+                            t, "available_input_routing_types", []) or []),
+                        orig_type, "input type")
+                    t.input_routing_type = matched_type
+                if orig_chan:
+                    matched_chan = self._match_routing(
+                        list(self._safe_attr(
+                            t, "available_input_routing_channels", []) or []),
+                        orig_chan, "input channel")
+                    t.input_routing_channel = matched_chan
+
+            def _format_input(t, raw):
+                orig_type, orig_chan = raw
+                if orig_type is None:
+                    return None
+                return {
+                    "type": orig_type,
+                    "channel": orig_chan,
+                }
+
+            linked = self._guard_track_state_write(
+                track, pool, "input routing", allow_linked,
+                read_fn=_read_input,
+                write_fn=lambda: self._apply_input(
+                    track, input_type, input_channel),
+                restore_fn=_restore_input,
+                format_fn=_format_input,
+            )
             warnings = []
             current_input = self._routing(track, "input")
             if (((current_input or {}).get("type") or "").lower()
@@ -1543,7 +1946,7 @@ class AbletonMCP(ControlSurface):
                 warnings.append(
                     "'{0}' is still armed with input 'No Input'; disarm it "
                     "if it should not record".format(track.name))
-            return {
+            result = {
                 "track": self._track_ref(track),
                 "input": current_input,
                 "available_channels": [
@@ -1554,6 +1957,9 @@ class AbletonMCP(ControlSurface):
                         if self._can_arm(track) else None),
                 "warnings": warnings,
             }
+            if linked is not None:
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting track input: " + str(e))
             raise
@@ -1563,17 +1969,40 @@ class AbletonMCP(ControlSurface):
         try:
             track = self._resolve_track(params)
             state = str(params.get("state") or "").strip().lower()
+            allow_linked = bool(params.get("allow_linked", False))
             states = self._monitoring_states()
             if state not in states:
                 raise ValueError(
                     "state must be one of in, auto, off (got '{0}')".format(
                         params.get("state")))
             self._require_monitorable(track)
-            track.current_monitoring_state = states[state]
-            return {
+            pool = [t for t in self._song.tracks
+                    if not self._is_group(t) and self._can_arm(t)
+                    and hasattr(t, "current_monitoring_state")]
+            if not allow_linked:
+                others = [t for t in self._other_selected_tracks(track)
+                          if any(t == p for p in pool)]
+                if others:
+                    raise ValueError(self._multi_selection_error(track, others))
+            rev_states = dict((v, k) for k, v in states.items())
+            linked = self._guard_track_state_write(
+                track, pool, "monitoring", allow_linked,
+                read_fn=lambda t: self._safe_attr(
+                    t, "current_monitoring_state"),
+                write_fn=lambda: setattr(
+                    track, "current_monitoring_state", states[state]),
+                restore_fn=lambda t, v: setattr(
+                    t, "current_monitoring_state", v),
+                format_fn=lambda _t, v: rev_states.get(
+                    v, str(v) if v is not None else None),
+            )
+            result = {
                 "track": self._track_ref(track),
                 "monitoring": self._monitoring_name(track),
             }
+            if linked is not None:
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting track monitoring: " + str(e))
             raise
@@ -1684,14 +2113,40 @@ class AbletonMCP(ControlSurface):
         if "arm" in requested:
             track.arm = requested["arm"]
 
+    def _rollback_tracks_state(self, applied, plans, other_snapshots):
+        errors = []
+        for plan in reversed(applied):
+            errors.extend(self._restore_raw(plan["track"], plan["raw"]))
+        for plan in plans:
+            if (plan not in applied
+                    and self._track_state(plan["track"]) != plan["before"]):
+                errors.extend(self._restore_raw(plan["track"], plan["raw"]))
+        for t, before_state, raw in other_snapshots:
+            if self._track_state(t) != before_state:
+                errors.extend(self._restore_raw(t, raw))
+        return errors
+
+    def _unconfirmed_tracks_state(self, plans, other_snapshots):
+        unconfirmed = []
+        for plan in plans:
+            if self._track_state(plan["track"]) != plan["before"]:
+                unconfirmed.append("{0} (state not restored)".format(
+                    self._describe_mixer_track(plan["track"])))
+        for t, before_state, _ in other_snapshots:
+            if self._track_state(t) != before_state:
+                unconfirmed.append("{0} (state not restored)".format(
+                    self._describe_mixer_track(t)))
+        return unconfirmed
+
     def _set_tracks_state(self, params):
         """Change several tracks' state in one validated batch.
 
         Every entry is resolved and validated before anything is written; any
         problem rejects the whole batch with every problem listed. With
         dry_run=True nothing is written and the resolved targets are
-        returned. If Live rejects a write part-way, every track in the batch
-        is restored to its earlier state before the error is raised.
+        returned. If Live rejects a write part-way, or if a write moves
+        another track without allow_linked=True, every affected track is
+        restored to its earlier state before the error is raised.
         """
         try:
             changes = params.get("changes")
@@ -1719,29 +2174,106 @@ class AbletonMCP(ControlSurface):
                     "warnings": [],
                 }
 
+            allow_linked = bool(params.get("allow_linked", False))
+            all_pool = list(self._song.tracks) + list(self._song.return_tracks)
+            target_tracks = [p["track"] for p in plans]
+            if not allow_linked:
+                for plan in plans:
+                    requested = plan["requested"]
+                    t = plan["track"]
+                    others = self._other_selected_tracks(t)
+                    if not others:
+                        continue
+                    affected = []
+                    if "mute" in requested:
+                        affected.extend(
+                            o for o in others if any(o == p for p in all_pool))
+                    if "monitoring" in requested:
+                        affected.extend(
+                            o for o in others
+                            if not self._is_group(o) and self._can_arm(o)
+                            and hasattr(o, "current_monitoring_state"))
+                    if "input_type" in requested or "input_channel" in requested:
+                        tk = self._track_kind(t)
+                        affected.extend(
+                            o for o in others
+                            if not self._is_group(o)
+                            and hasattr(o, "available_input_routing_types")
+                            and self._track_kind(o) == tk)
+                    unique_affected = []
+                    for o in affected:
+                        if not any(o == u for u in unique_affected):
+                            unique_affected.append(o)
+                    if unique_affected:
+                        raise ValueError(
+                            self._multi_selection_error(t, unique_affected))
+            other_snapshots = [
+                (t, self._track_state(t), self._raw_state(t))
+                for t in all_pool
+                if not any(t == target for target in target_tracks)
+            ]
+
             applied = []
+            causing_track = None
+            linked_others = []
+            linked_involved = []
             try:
                 for plan in plans:
+                    step_before = [
+                        (t, self._track_state(t))
+                        for t in all_pool if t != plan["track"]
+                    ]
                     applied.append(plan)
                     self._apply_track_change(plan)
+                    step_moved = [
+                        t for t, prev in step_before
+                        if self._track_state(t) != prev
+                    ]
+                    if step_moved:
+                        if causing_track is None:
+                            causing_track = plan["track"]
+                        if not any(plan["track"] == u for u in linked_involved):
+                            linked_involved.append(plan["track"])
+                        for moved in step_moved:
+                            if not any(moved == u for u in linked_others):
+                                linked_others.append(moved)
+                            if not any(moved == u for u in linked_involved):
+                                linked_involved.append(moved)
+                        if not allow_linked:
+                            break
             except Exception as e:
-                rollback_errors = []
-                for plan in reversed(applied):
-                    rollback_errors.extend(
-                        self._restore_raw(plan["track"], plan["raw"]))
+                rollback_errors = self._rollback_tracks_state(
+                    applied, plans, other_snapshots)
+                unconfirmed = self._unconfirmed_tracks_state(
+                    plans, other_snapshots)
+                failures = list(rollback_errors)
+                failures.extend(unconfirmed)
                 message = ("Live rejected the change to '{0}': {1}. Every "
                            "track in the batch was restored".format(
                                applied[-1]["track"].name, e))
-                if rollback_errors:
-                    message += ", except: " + "; ".join(rollback_errors)
+                if failures:
+                    message += ", except: " + "; ".join(failures)
                 raise RuntimeError(message)
+
+            if linked_others and not allow_linked:
+                self._rollback_tracks_state(applied, plans, other_snapshots)
+                unconfirmed = self._unconfirmed_tracks_state(
+                    plans, other_snapshots)
+                if unconfirmed:
+                    raise RuntimeError(self._multi_selection_error(
+                        causing_track, linked_others,
+                        param_label="track state",
+                        restored=False, unconfirmed=unconfirmed))
+                raise ValueError(self._multi_selection_error(
+                    causing_track, linked_others,
+                    param_label="track state", restored=True))
 
             warnings = []
             for plan in plans:
                 if "arm" in plan["requested"] or "input_type" in plan["requested"]:
                     warnings.extend(self._arm_warnings(plan["track"],
                                                        include_others=False))
-            return {
+            result = {
                 "dry_run": False,
                 "changes": [{"track": self._track_ref(p["track"]),
                              "before": p["before"],
@@ -1749,6 +2281,20 @@ class AbletonMCP(ControlSurface):
                             for p in plans],
                 "warnings": warnings,
             }
+            if linked_others:
+                linked = []
+                for p in plans:
+                    if any(p["track"] == u for u in linked_involved):
+                        linked.append(self._linked_entry(
+                            p["track"], target_tracks,
+                            p["before"], self._track_state(p["track"])))
+                for t, before_state, _ in other_snapshots:
+                    if any(t == u for u in linked_involved):
+                        linked.append(self._linked_entry(
+                            t, target_tracks,
+                            before_state, self._track_state(t)))
+                result["linked_changes"] = linked
+            return result
         except Exception as e:
             self.log_message("Error setting tracks state: " + str(e))
             raise

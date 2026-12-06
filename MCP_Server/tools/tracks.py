@@ -1,6 +1,7 @@
 """Track tools: info, creation, naming, selection, mixer volume/panning and deletion."""
 
 import json
+from typing import Any
 
 from mcp.server.fastmcp import Context
 
@@ -52,6 +53,43 @@ def _format_pan(pan: float) -> str:
     if abs(pan) < PAN_CENTER_TOLERANCE:
         return "center"
     return f"{abs(pan):.2f} {'L' if pan < 0 else 'R'}"
+
+
+def _format_track_label(entry: dict[str, Any]) -> str:
+    """Format a linked_changes entry's track label with 1-based numbering."""
+    ref = entry.get("track") or {}
+    name = entry.get("track_name") or ref.get("name") or "?"
+    if "index" in ref and isinstance(ref["index"], int) and not isinstance(ref["index"], bool):
+        return f"Track {ref['index'] + 1} '{name}'"
+    if "return_track" in ref:
+        return f"Return {ref['return_track']} '{name}'"
+    if ref.get("master"):
+        return f"Master '{name}'"
+    return f"Track '{name}'"
+
+
+def _format_linked_volume_changes(linked: list[dict[str, Any]]) -> str:
+    lines = [f"linked_changes ({len(linked)} tracks):"]
+    for entry in linked:
+        label = _format_track_label(entry)
+        before = float(entry["before"])
+        after = float(entry["after"])
+        before_db = _format_db(before, entry.get("before_display"))
+        after_db = _format_db(after, entry.get("after_display"))
+        lines.append(f"  - {label}: {before:.4f} ({before_db}) -> {after:.4f} ({after_db})")
+    return "\n".join(lines)
+
+
+def _format_linked_panning_changes(linked: list[dict[str, Any]]) -> str:
+    lines = [f"linked_changes ({len(linked)} tracks):"]
+    for entry in linked:
+        label = _format_track_label(entry)
+        before = float(entry["before"])
+        after = float(entry["after"])
+        lines.append(
+            f"  - {label}: {before:.4f} ({_format_pan(before)}) -> {after:.4f} ({_format_pan(after)})"
+        )
+    return "\n".join(lines)
 
 
 def _find_track_by_name(
@@ -246,10 +284,23 @@ def get_track_volume(ctx: Context, track_index: int) -> str:
 
 
 @ableton_tool("setting track volume")
-def set_track_volume(ctx: Context, track_index: int, volume: float) -> str:
+def set_track_volume(
+    ctx: Context,
+    track_index: int,
+    volume: float,
+    allow_linked: bool = False,
+) -> str:
     """Set the mixer fader volume for a track directly.
 
     This controls the actual track fader, not any device parameter.
+
+    Live links mixer changes across every track in a multi-track selection.
+    By default (allow_linked=False), if the target track is part of a
+    multi-track selection or writing it moves any other track, the call fails
+    with a multi-selection error and leaves every fader unchanged. Pass
+    allow_linked=True to apply the linked write and append a linked_changes
+    list naming every track whose volume changed with before/after dB. When
+    only the target track changes, the reply is unchanged.
 
     Volume scale (normalized):
       0.0   = silence
@@ -259,29 +310,60 @@ def set_track_volume(ctx: Context, track_index: int, volume: float) -> str:
     Parameters:
     - track_index: Track number (1-based). Return tracks come after session tracks.
     - volume: Normalized volume 0.0–1.0. Use 0.85 for unity (0 dB).
+    - allow_linked: If True, permit moving other tracks selected with the target
+      and list every changed track with before/after dB.
     """
     ableton = connection.get_ableton_connection()
     ti = to_zero_based(track_index, "track_index")
-    result = ableton.send_command("set_track_volume", {"track_index": ti, "volume": volume})
+    params: dict[str, Any] = {"track_index": ti, "volume": volume}
+    if allow_linked:
+        params["allow_linked"] = True
+    result = ableton.send_command("set_track_volume", params)
     name = result.get("track_name", "?")
     vol = result.get("volume", volume)
-    return f"Set '{name}' fader to {vol:.4f} (≈ {_format_db(vol, result.get('volume_display'))})"
+    reply = f"Set '{name}' fader to {vol:.4f} (≈ {_format_db(vol, result.get('volume_display'))})"
+    linked = result.get("linked_changes")
+    if linked:
+        return reply + "\n" + _format_linked_volume_changes(linked)
+    return reply
 
 
 @ableton_tool("setting track panning")
-def set_track_panning(ctx: Context, track_index: int, panning: float) -> str:
+def set_track_panning(
+    ctx: Context,
+    track_index: int,
+    panning: float,
+    allow_linked: bool = False,
+) -> str:
     """Set the mixer panning for a track.
+
+    Live links mixer changes across every track in a multi-track selection.
+    By default (allow_linked=False), if the target track is part of a
+    multi-track selection or writing it moves any other track, the call fails
+    with a multi-selection error and leaves every track unchanged. Pass
+    allow_linked=True to apply the linked write and append a linked_changes
+    list naming every track whose panning changed with before/after values.
+    When only the target track changes, the reply is unchanged.
 
     Parameters:
     - track_index: Track number (1-based).
     - panning: -1.0 = full left, 0.0 = center, +1.0 = full right.
+    - allow_linked: If True, permit moving other tracks selected with the target
+      and list every changed track with before/after panning.
     """
     ableton = connection.get_ableton_connection()
     ti = to_zero_based(track_index, "track_index")
-    result = ableton.send_command("set_track_panning", {"track_index": ti, "panning": panning})
+    params: dict[str, Any] = {"track_index": ti, "panning": panning}
+    if allow_linked:
+        params["allow_linked"] = True
+    result = ableton.send_command("set_track_panning", params)
     name = result.get("track_name", "?")
     pan = result.get("panning", panning)
-    return f"Set '{name}' panning to {pan:.4f} ({_format_pan(pan)})"
+    reply = f"Set '{name}' panning to {pan:.4f} ({_format_pan(pan)})"
+    linked = result.get("linked_changes")
+    if linked:
+        return reply + "\n" + _format_linked_panning_changes(linked)
+    return reply
 
 
 @ableton_tool("checking track deletion status")
