@@ -70,6 +70,11 @@ AUTOMATION_MAX_FORMAT_VALUES = 512
 METER_MIN_DURATION_MS = 1
 METER_MAX_DURATION_MS = 5000
 METER_MAX_SAMPLES = 1000
+# Cue point matching tolerance (beats), playhead/verification tolerance, and
+# maximum main-thread ticks to wait for Live to apply current_song_time.
+CUE_TIME_TOLERANCE = 0.01
+CUE_PLAYHEAD_TOLERANCE = 1e-3
+CUE_SETTLE_MAX_TICKS = 15
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -396,10 +401,16 @@ class AbletonMCP(ControlSurface):
                         elif command_type == "create_cue_point":
                             time_val = params.get("time", 0.0)
                             name = params.get("name", "")
-                            result = self._create_cue_point(time_val, name)
+                            self._run_steps(
+                                self._create_cue_point(time_val, name),
+                                response_queue)
+                            return
                         elif command_type == "delete_cue_point":
                             time_val = params.get("time", 0.0)
-                            result = self._delete_cue_point(time_val)
+                            self._run_steps(
+                                self._delete_cue_point(time_val),
+                                response_queue)
+                            return
                         elif command_type == "create_arrangement_clip":
                             ti = params.get("track_index", 0)
                             pos = params.get("position", 0.0)
@@ -3323,37 +3334,220 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error jumping to cue: " + str(e))
             raise
 
-    def _create_cue_point(self, time, name=""):
-        """Create a cue point at the given time."""
-        try:
-            for cp in tuple(self._song.cue_points):
-                if abs(cp.time - time) < 0.01:
-                    raise ValueError("Cue point already exists at this position: " + cp.name)
-            self._song.current_song_time = time
+    def _find_cue_at(self, time):
+        """Return the cue point closest to time within CUE_TIME_TOLERANCE, or None."""
+        matches = [
+            cp for cp in tuple(self._song.cue_points)
+            if abs(cp.time - time) < CUE_TIME_TOLERANCE
+        ]
+        if not matches:
+            return None
+        return min(matches, key=lambda cp: abs(cp.time - time))
+
+    @staticmethod
+    def _cue_snapshots_match(expected, actual):
+        """Whether two sorted (time, name) cue-point snapshots match."""
+        if len(expected) != len(actual):
+            return False
+        for (exp_time, exp_name), (act_time, act_name) in zip(expected, actual):
+            if abs(exp_time - act_time) > CUE_PLAYHEAD_TOLERANCE or exp_name != act_name:
+                return False
+        return True
+
+    def _stray_cue_times(self, before_times):
+        """Cue times present now that were not present in before_times."""
+        after_times = sorted(cp.time for cp in tuple(self._song.cue_points))
+        return [
+            t for t in after_times
+            if not any(abs(t - old) <= CUE_PLAYHEAD_TOLERANCE for old in before_times)
+        ]
+
+    def _remove_stray_cue(self, stray_time, expected_cues):
+        """Remove a stray cue at stray_time and verify cue_points matches expected_cues."""
+        yield from self._set_song_time_and_wait(stray_time)
+        still_present = self._find_cue_at(stray_time)
+        if still_present is not None and abs(still_present.time - stray_time) <= CUE_PLAYHEAD_TOLERANCE:
             self._song.set_or_delete_cue()
+            yield
+        after_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+        if not self._cue_snapshots_match(expected_cues, after_cues):
+            raise RuntimeError(
+                "stray cue at beat {0} could not be cleanly removed".format(stray_time)
+            )
+
+    def _set_song_time_and_wait(self, target_time):
+        """Move current_song_time to target_time and yield until Live applies it.
+
+        A step generator for use with ``yield from``. Live applies writes to
+        current_song_time only after the current main-thread tick ends, so
+        toggling a cue point on the same tick acts on the previous playhead.
+        """
+        self._song.current_song_time = target_time
+        for _ in range(CUE_SETTLE_MAX_TICKS):
+            yield
+            actual = self._song.current_song_time
+            if abs(actual - target_time) <= CUE_PLAYHEAD_TOLERANCE:
+                return actual
+        raise RuntimeError(
+            "Playhead did not move to requested beat {0} (current_song_time is {1})".format(
+                target_time, self._song.current_song_time
+            )
+        )
+
+    def _create_cue_point(self, time, name=""):
+        """Create a cue point at the given beat, waiting for Live to apply the playhead.
+
+        A stepped handler (see _run_steps). Moves current_song_time, waits for
+        Live to apply it on a later tick, toggles the cue point, and re-reads
+        cue_points to confirm the cue landed at the requested beat. If Live
+        placed the cue at a different beat (for example due to grid snapping),
+        removes that stray cue, verifies removal without touching other cues,
+        and raises RuntimeError. Applies and verifies any requested name,
+        returning the actual time and name.
+        """
+        try:
+            target_time = float(time)
+            if target_time < 0:
+                raise ValueError("Cue point time must be >= 0, got {0}".format(target_time))
+            existing = self._find_cue_at(target_time)
+            if existing is not None:
+                raise ValueError("Cue point already exists at this position: " + existing.name)
+
+            yield from self._set_song_time_and_wait(target_time)
+
+            existing = self._find_cue_at(target_time)
+            if existing is not None:
+                raise ValueError("Cue point already exists at this position: " + existing.name)
+
+            before_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+            before_times = [t for t, _ in before_cues]
+
+            self._song.set_or_delete_cue()
+            yield
+
+            created = self._find_cue_at(target_time)
+            if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
+                stray = self._stray_cue_times(before_times)
+                if len(stray) == 1:
+                    stray_time = stray[0]
+                    try:
+                        yield from self._remove_stray_cue(stray_time, before_cues)
+                    except Exception as cleanup_err:
+                        raise RuntimeError(
+                            "Cue point landed at beat {0} instead of requested beat {1} "
+                            "(Live's grid snapping can cause this), and failed to remove the stray cue: {2}".format(
+                                stray_time, target_time, cleanup_err
+                            )
+                        )
+                    raise RuntimeError(
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); removed the stray cue at beat {0}".format(
+                            stray_time, target_time
+                        )
+                    )
+                if stray:
+                    raise RuntimeError(
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); left unexpected cues untouched: {2}".format(
+                            stray[0], target_time, stray
+                        )
+                    )
+                raise RuntimeError(
+                    "Cue point was not created at requested beat {0}".format(target_time)
+                )
+
             if name:
-                for cp in tuple(self._song.cue_points):
-                    if abs(cp.time - time) < 0.01:
-                        cp.name = name
-                        break
-            return {"time": time, "name": name}
+                created.name = name
+                yield
+                created = self._find_cue_at(target_time)
+                if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
+                    raise RuntimeError(
+                        "Cue point at beat {0} disappeared after naming".format(target_time)
+                    )
+                if created.name != name:
+                    raise RuntimeError(
+                        "Cue point name did not stick at beat {0}: expected '{1}', got '{2}'".format(
+                            created.time, name, created.name
+                        )
+                    )
+
+            return {"time": created.time, "name": created.name}
         except Exception as e:
             self.log_message("Error creating cue point: " + str(e))
             raise
 
     def _delete_cue_point(self, time):
-        """Delete a cue point at the given time."""
+        """Delete the cue point at the given beat, waiting for Live to apply the playhead.
+
+        A stepped handler (see _run_steps). Refuses when no cue point sits at
+        the requested beat, moves current_song_time to that cue's exact time,
+        waits for Live to apply it on a later tick, toggles the cue point, and
+        re-reads cue_points to verify only that cue was removed.
+        """
         try:
-            found = False
-            for cp in self._song.cue_points:
-                if abs(cp.time - time) < 0.01:
-                    found = True
-                    break
-            if not found:
-                raise ValueError("No cue point at this position")
-            self._song.current_song_time = time
+            requested_time = float(time)
+            if requested_time < 0:
+                raise ValueError("Cue point time must be >= 0, got {0}".format(requested_time))
+
+            target = self._find_cue_at(requested_time)
+            if target is None:
+                raise ValueError("No cue point at this position (beat {0})".format(requested_time))
+            target_time = target.time
+
+            yield from self._set_song_time_and_wait(target_time)
+
+            settled_cues = list(self._song.cue_points)
+            matches = [
+                (i, cp) for i, cp in enumerate(settled_cues)
+                if abs(cp.time - target_time) <= CUE_PLAYHEAD_TOLERANCE
+            ]
+            if not matches:
+                raise ValueError("No cue point at this position (beat {0})".format(target_time))
+
+            target_idx, target = min(matches, key=lambda item: abs(item[1].time - target_time))
+            target_time = target.time
+            target_name = target.name
+            expected_remaining = sorted(
+                (cp.time, cp.name) for i, cp in enumerate(settled_cues) if i != target_idx
+            )
+
             self._song.set_or_delete_cue()
-            return {"deleted": True}
+            yield
+
+            after_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+            if not self._cue_snapshots_match(expected_remaining, after_cues):
+                still_there = any(
+                    abs(t - target_time) < CUE_TIME_TOLERANCE and n == target_name
+                    for t, n in after_cues
+                )
+                missing_others = [
+                    (t, n) for t, n in expected_remaining
+                    if not any(
+                        abs(at - t) <= CUE_PLAYHEAD_TOLERANCE and an == n
+                        for at, an in after_cues
+                    )
+                ]
+                if missing_others:
+                    wrong_time, wrong_name = missing_others[0]
+                    raise RuntimeError(
+                        "Deleted wrong cue point '{0}' at beat {1} instead of '{2}' at beat {3}".format(
+                            wrong_name, wrong_time, target_name, target_time
+                        )
+                    )
+                if still_there:
+                    raise RuntimeError(
+                        "Cue point '{0}' at beat {1} was not deleted".format(
+                            target_name, target_time
+                        )
+                    )
+                raise RuntimeError(
+                    "Unexpected cue points after deleting '{0}' at beat {1}: "
+                    "expected {2} remaining, got {3}".format(
+                        target_name, target_time, len(expected_remaining), len(after_cues)
+                    )
+                )
+
+            return {"deleted": True, "time": target_time, "name": target_name}
         except Exception as e:
             self.log_message("Error deleting cue point: " + str(e))
             raise

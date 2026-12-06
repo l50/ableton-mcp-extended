@@ -150,9 +150,16 @@ class Song:
         self.arrangement_overdub = False
         self.back_to_arranger = False
         self.view = types.SimpleNamespace(selected_track=None, follow_song=False)
-        self.set_or_delete_cue = MagicMock()
+        self.set_or_delete_cue = MagicMock(side_effect=self._toggle_cue)
         self.jump_to_next_cue = MagicMock(side_effect=lambda: setattr(self, "current_song_time", 32.0))
         self.jump_to_prev_cue = MagicMock(side_effect=lambda: setattr(self, "current_song_time", 8.0))
+
+    def _toggle_cue(self):
+        for i, cp in enumerate(self.cue_points):
+            if abs(cp.time - self.current_song_time) < 0.01:
+                self.cue_points.pop(i)
+                return
+        self.cue_points.append(Cue(str(len(self.cue_points) + 1), self.current_song_time))
 
     def create_midi_track(self, index):
         track = Track(f"{len(self.tracks) + 1}-MIDI")
@@ -228,7 +235,9 @@ class TestSerializers:
     def test_song_errors_are_logged_and_reraised(self, method, args):
         script = make_script(Exploding())
         with pytest.raises(RuntimeError, match="exploded"):
-            getattr(script, method)(*args)
+            res = getattr(script, method)(*args)
+            if isinstance(res, types.GeneratorType):
+                next(res)
         script.log_message.assert_called()
 
 
@@ -692,24 +701,34 @@ class TestCuePoints:
         with pytest.raises(ValueError, match=match):
             make_script(Song(cue_points=[Cue("Intro", 0.0)]))._jump_to_cue(**kwargs)
 
+    @staticmethod
+    def _drive(gen):
+        try:
+            while True:
+                next(gen)
+        except StopIteration as done:
+            return done.value
+
     def test_create_rejects_existing_position(self):
         song = Song(cue_points=[Cue("Drop", 32.0)])
         with pytest.raises(ValueError, match="already exists at this position: Drop"):
-            make_script(song)._create_cue_point(32.001, "Again")
+            self._drive(make_script(song)._create_cue_point(32.001, "Again"))
         song.set_or_delete_cue.assert_not_called()
 
     def test_create_without_name(self):
         song = Song()
-        assert make_script(song)._create_cue_point(16.0) == {"time": 16.0, "name": ""}
+        assert self._drive(make_script(song)._create_cue_point(16.0)) == {"time": 16.0, "name": "1"}
         assert song.current_song_time == 16.0
         song.set_or_delete_cue.assert_called_once()
 
     def test_delete(self):
         song = Song(cue_points=[Cue("Intro", 0.0), Cue("Drop", 32.0)])
-        assert make_script(song)._delete_cue_point(32.0) == {"deleted": True}
+        assert self._drive(make_script(song)._delete_cue_point(32.0)) == {
+            "deleted": True, "time": 32.0, "name": "Drop"}
         assert song.current_song_time == 32.0
+        assert [cp.name for cp in song.cue_points] == ["Intro"]
         song.set_or_delete_cue.assert_called_once()
 
     def test_delete_missing(self):
         with pytest.raises(ValueError, match="No cue point at this position"):
-            make_script(Song(cue_points=[Cue("Intro", 0.0)]))._delete_cue_point(8.0)
+            self._drive(make_script(Song(cue_points=[Cue("Intro", 0.0)]))._delete_cue_point(8.0))

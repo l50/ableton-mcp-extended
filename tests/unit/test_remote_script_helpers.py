@@ -138,8 +138,17 @@ class TestGetArrangementInfoSkipsGroupTracks:
 
 class TestCreateCuePointAssignsName:
     @staticmethod
+    def _drive(gen):
+        try:
+            while True:
+                next(gen)
+        except StopIteration as done:
+            return done.value
+
+    @staticmethod
     def _wire_toggle(script, returned_cue):
         script._song.cue_points = ()
+        script._song.current_song_time = 0.0
 
         def toggle():
             script._song.cue_points = (returned_cue,)
@@ -153,9 +162,10 @@ class TestCreateCuePointAssignsName:
         cue.name = ""
         self._wire_toggle(script, cue)
 
-        script._create_cue_point(time=16.0, name="Drop")
+        result = self._drive(script._create_cue_point(time=16.0, name="Drop"))
 
         assert cue.name == "Drop"
+        assert result == {"time": 16.0, "name": "Drop"}
 
     def test_blank_name_does_not_overwrite(self):
         script = _make_script()
@@ -164,9 +174,10 @@ class TestCreateCuePointAssignsName:
         cue.name = "1.1.1"
         self._wire_toggle(script, cue)
 
-        script._create_cue_point(time=16.0, name="")
+        result = self._drive(script._create_cue_point(time=16.0, name=""))
 
         assert cue.name == "1.1.1"
+        assert result == {"time": 16.0, "name": "1.1.1"}
 
 
 class TestSetTrackMuteAndSolo:

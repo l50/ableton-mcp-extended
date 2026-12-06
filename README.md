@@ -436,6 +436,8 @@ Live's API has no call that splits an arrangement clip or sets its end. `split_a
 
 `set_arrangement_loop` reports the loop as Live shows it after the change: Live applies loop changes after the command returns, so the reply is read on Live's next tick, and it warns when Live's loop differs from the one asked for. `start_beat=0` puts the loop at the start of the song.
 
+`create_cue_point` and `delete_cue_point` place or remove Arrangement locators at a 1-based `bar` (with `beat` added as a 0-based beat offset inside that bar, so `bar=82, beat=2` in 4/4 targets beat `326.0`) or at an absolute 0-based `beat` when `bar=0`. Live applies writes to `current_song_time` after the current main-thread tick ends, so both commands move the playhead, wait for Live to apply the requested beat on a later tick before calling `set_or_delete_cue`, and re-read `cue_points` afterwards. `create_cue_point` returns the locator's actual bar, beat (`time`), and name, and fails if the playhead did not move, the cue did not land at the requested beat (removing any stray cue Live placed elsewhere), or the name did not stick. `delete_cue_point` refuses when no cue sits at the requested beat and verifies that only that cue was removed.
+
 ---
 
 ## Devices Inside Racks, and Loading by File Path
