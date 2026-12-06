@@ -59,7 +59,8 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Read the notes of an arrangement MIDI clip (`get_arrangement_clip_notes`), add notes (`add_notes_to_arrangement_clip`), and remove the notes in a range (`remove_arrangement_clip_notes`) without recreating the clip.
     * Split an arrangement clip at a beat (`split_arrangement_clip`), move its end (`set_arrangement_clip_end`), or set its start and end markers (`set_arrangement_clip_bounds`) without changing its loop state.
     * See [Arrangement clip notes, trimming and splitting](#arrangement-clip-notes-trimming-and-splitting).
-    * `get_arrangement_info` lists each clip's exact beats (start, end, length), its loop and markers, and the transport loop's start and length in beats.
+    * `get_arrangement_info` lists each clip's exact beats (start, end, length), its loop and markers, the transport loop's start and length in beats, and flags tracks overridden by a Session View clip (`[OVERRIDDEN BY SESSION]`, mirrored as `overridden_by_session` in `get_track_info`).
+    * Return playback from Session View clips to the Arrangement with `back_to_arrangement(track_indices=None)`, which stops playing Session clips (on all tracks or the specified 1-based tracks), clears Live's Back to Arrangement state, and reads it back.
 
 * **Device and Parameter Control:**
     * Load instruments and effects from Ableton's browser by URI.
@@ -435,6 +436,8 @@ Live's API has no call that splits an arrangement clip or sets its end. `split_a
 `set_arrangement_clip_bounds` sets a clip's start and/or end marker. A looped clip keeps its looping, loop start and loop end. An unlooped clip plays from start to end marker, so its length follows them. If Live changes anything else, the markers are put back and the tool reports an error.
 
 `set_arrangement_loop` reports the loop as Live shows it after the change: Live applies loop changes after the command returns, so the reply is read on Live's next tick, and it warns when Live's loop differs from the one asked for. `start_beat=0` puts the loop at the start of the song.
+
+`back_to_arrangement(track_indices=None)` stops playing Session clips (on all tracks when omitted, or only the given 1-based `track_indices`, refusing out-of-range indices before changing anything), sets Live's `song.back_to_arranger` to `False`, and reads back `back_to_arranger`, `stopped_tracks`, and any remaining `overridden_tracks` after Live applies the change. Both `get_track_info` (`overridden_by_session`) and `get_arrangement_info` (`[OVERRIDDEN BY SESSION]` and the Back to Arrangement header note) report when a track's Arrangement clips are overridden by Session View.
 
 ---
 

@@ -80,6 +80,7 @@ MODIFYING_COMMANDS = (
     "sample_automation",
     "set_take_lane_name",
     "load_set_track",
+    "back_to_arrangement",
 )
 
 

@@ -48,6 +48,7 @@ MAIN_THREAD_COMMANDS = (
     "sample_automation",
     "set_take_lane_name",
     "load_set_track",
+    "back_to_arrangement",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -387,6 +388,11 @@ class AbletonMCP(ControlSurface):
                             length = params.get("length", None)
                             self._run_steps(
                                 self._set_arrangement_loop_steps(enabled, start, length),
+                                response_queue)
+                            return
+                        elif command_type == "back_to_arrangement":
+                            self._run_steps(
+                                self._back_to_arrangement_steps(params),
                                 response_queue)
                             return
                         elif command_type == "jump_to_cue":
@@ -827,6 +833,7 @@ class AbletonMCP(ControlSurface):
                 "arrangement_clip_count": self._arrangement_clip_count(track),
                 "take_lane_count": (len(list(take_lanes))
                                     if take_lanes is not None else None),
+                "overridden_by_session": self._track_overridden_by_session(track),
             })
             return result
         except Exception as e:
@@ -3216,6 +3223,7 @@ class AbletonMCP(ControlSurface):
                     "is_group_track": is_group,
                     "arrangement_clips": clips,
                     "clip_count": len(clips),
+                    "overridden_by_session": self._track_overridden_by_session(track),
                 })
 
             return {"transport": transport, "tracks": tracks_data}
@@ -3300,6 +3308,133 @@ class AbletonMCP(ControlSurface):
             }
         except Exception as e:
             self.log_message("Error reading back arrangement loop: " + str(e))
+            raise
+
+    def _track_playing_session_slot(self, track):
+        """Return the 0-based index of the playing Session clip slot on *track*, or None."""
+        playing_slot = self._safe_attr(track, "playing_slot_index")
+        if (isinstance(playing_slot, int)
+                and not isinstance(playing_slot, bool)
+                and playing_slot >= 0):
+            return playing_slot
+        clip_slots = self._safe_attr(track, "clip_slots")
+        if clip_slots:
+            for slot_index, slot in enumerate(clip_slots):
+                if getattr(slot, "has_clip", False) is True:
+                    clip = getattr(slot, "clip", None)
+                    if clip is not None and getattr(clip, "is_playing", False) is True:
+                        return slot_index
+        return None
+
+    def _track_overridden_by_session(self, track):
+        """Return True when a Session clip or Session state is overriding *track*'s Arrangement."""
+        track_bta = self._safe_attr(track, "back_to_arranger")
+        if isinstance(track_bta, bool) and track_bta:
+            return True
+        return self._track_playing_session_slot(track) is not None
+
+    def _stop_track_session_clips(self, track):
+        """Stop any playing or triggered Session clips on *track*.
+
+        Returns True if a stop was issued on the track, False if no Session
+        clip on the track was playing or triggered.
+        """
+        active_slots = []
+        clip_slots = self._safe_attr(track, "clip_slots")
+        if clip_slots:
+            for slot in clip_slots:
+                if getattr(slot, "has_clip", False) is True:
+                    clip = getattr(slot, "clip", None)
+                    is_playing = (clip is not None
+                                  and getattr(clip, "is_playing", False) is True)
+                    is_triggered = getattr(slot, "is_triggered", False) is True
+                    if is_playing or is_triggered:
+                        active_slots.append(slot)
+        if not active_slots and self._track_playing_session_slot(track) is None:
+            return False
+
+        stop_all = getattr(track, "stop_all_clips", None)
+        if callable(stop_all):
+            try:
+                stop_all(False)
+            except TypeError:
+                stop_all()
+        else:
+            for slot in active_slots:
+                slot.stop()
+        return True
+
+    def _validate_back_to_arrangement_indices(self, params, track_count):
+        """Validate optional 0-based track_indices before changing Live state."""
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        raw_indices = params.get("track_indices", None)
+        if raw_indices is None:
+            return None
+        if not isinstance(raw_indices, (list, tuple)):
+            raise ValueError("track_indices must be a list of track indices or null")
+        if len(raw_indices) == 0:
+            raise ValueError(
+                "track_indices must not be empty; omit it to return all tracks to the arrangement"
+            )
+        seen = set()
+        unique_indices = []
+        range_hint = " (1-{0})".format(track_count) if track_count else ""
+        for idx in raw_indices:
+            if isinstance(idx, bool) or not isinstance(idx, int):
+                raise ValueError("track_indices entries must be integers")
+            if idx < 0 or idx >= track_count:
+                raise IndexError(
+                    "track_index {0} is out of range: the Set has {1} track(s){2}".format(
+                        idx + 1, track_count, range_hint
+                    )
+                )
+            if idx not in seen:
+                seen.add(idx)
+                unique_indices.append(idx)
+        return unique_indices
+
+    def _back_to_arrangement_steps(self, params):
+        """Stop playing Session clips, clear song.back_to_arranger, and read state back.
+
+        A stepped handler (see _run_steps): validates track_indices before
+        changing anything, stops playing Session clips on the selected tracks,
+        sets song.back_to_arranger = False, yields one tick for Live to commit
+        the change, and reads back back_to_arranger and any still-overridden
+        tracks.
+        """
+        try:
+            tracks = list(self._song.tracks)
+            indices = self._validate_back_to_arrangement_indices(params, len(tracks))
+            if indices is None:
+                target_tracks = list(enumerate(tracks))
+            else:
+                target_tracks = [(idx, tracks[idx]) for idx in indices]
+
+            stopped_tracks = []
+            for idx, track in target_tracks:
+                if self._stop_track_session_clips(track):
+                    stopped_tracks.append({"index": idx, "name": track.name})
+
+            self._song.back_to_arranger = False
+        except Exception as e:
+            self.log_message("Error returning to arrangement: " + str(e))
+            raise
+        yield
+        try:
+            current_tracks = list(self._song.tracks)
+            overridden_tracks = [
+                {"index": idx, "name": track.name}
+                for idx, track in enumerate(current_tracks)
+                if self._track_overridden_by_session(track)
+            ]
+            return {
+                "back_to_arranger": bool(self._song.back_to_arranger),
+                "stopped_tracks": stopped_tracks,
+                "overridden_tracks": overridden_tracks,
+            }
+        except Exception as e:
+            self.log_message("Error reading back arrangement state: " + str(e))
             raise
 
     def _jump_to_cue(self, direction=None, name=None):
