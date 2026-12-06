@@ -4611,12 +4611,26 @@ class AbletonMCP(ControlSurface):
         return ", ".join("{0:.6g}".format(m["beat_time"]) for m in markers)
 
     @staticmethod
-    def _call_add_warp_marker(clip, beat_time, sample_time=None):
-        """Invoke Live's Clip.add_warp_marker for a warped audio clip."""
-        spec = {"beat_time": beat_time}
-        if sample_time is not None:
-            spec["sample_time"] = sample_time
-        clip.add_warp_marker(spec)
+    def _make_warp_marker(sample_time, beat_time):
+        """Build a Live.Clip.WarpMarker(sample_time, beat_time) specification."""
+        import Live
+        return Live.Clip.WarpMarker(float(sample_time), float(beat_time))
+
+    def _call_add_warp_marker(self, clip, beat_time, sample_time=None):
+        """Invoke Live's Clip.add_warp_marker(Live.Clip.WarpMarker(sample_time, beat_time)).
+
+        Clip.beat_to_sample_time returns sample frames, while WarpMarker.sample_time
+        is in seconds of the audio file, so convert via clip.sample_rate when
+        sample_time is omitted.
+        """
+        if sample_time is None:
+            sample_frames = float(clip.beat_to_sample_time(float(beat_time)))
+            sample_rate = float(clip.sample_rate)
+            if sample_rate <= 0.0:
+                raise RuntimeError("Clip has invalid sample_rate: {0}".format(sample_rate))
+            sample_time = sample_frames / sample_rate
+        marker = self._make_warp_marker(sample_time, beat_time)
+        clip.add_warp_marker(marker)
 
     def _get_clip_warp_markers(self, params):
         """Read all warp markers of a warped arrangement audio clip."""

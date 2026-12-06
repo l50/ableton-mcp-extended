@@ -29,9 +29,17 @@ from AbletonMCP_Remote_Script import AbletonMCP  # noqa: E402
 
 
 class FakeWarpMarker:
-    def __init__(self, beat_time, sample_time):
-        self.beat_time = float(beat_time)
+    """Matches Live.Clip.WarpMarker(sample_time, beat_time)."""
+
+    def __init__(self, sample_time, beat_time):
         self.sample_time = float(sample_time)
+        self.beat_time = float(beat_time)
+
+
+_live_module = sys.modules.setdefault("Live", types.ModuleType("Live"))
+_live_clip_module = sys.modules.setdefault("Live.Clip", types.ModuleType("Live.Clip"))
+_live_clip_module.WarpMarker = FakeWarpMarker
+_live_module.Clip = _live_clip_module
 
 
 class FakeClip:
@@ -50,6 +58,7 @@ class FakeClip:
         self.is_audio_clip = is_audio
         self.is_midi_clip = not is_audio
         self.warping = warping
+        self.sample_rate = 48000.0
         self._dict_markers = dict_markers
         if warp_markers is None:
             initial = [(0.0, 0.0), (4.0, 2.0)]
@@ -67,33 +76,40 @@ class FakeClip:
     def warp_markers(self):
         if self._dict_markers:
             return [{"beat_time": b, "sample_time": s} for b, s in self._committed]
-        return [FakeWarpMarker(b, s) for b, s in self._committed]
+        return [FakeWarpMarker(s, b) for b, s in self._committed]
 
     def _current_markers(self):
         return list(self._pending if self._pending is not None else self._committed)
 
-    def _interpolate_sample_time(self, beat_time):
+    def beat_to_sample_time(self, beat_time):
+        """Match Live's Clip.beat_to_sample_time: returns sample frames."""
+        if not self.warping:
+            raise RuntimeError("Clip is not warped")
         points = sorted(self._current_markers(), key=lambda pair: pair[0])
         if len(points) < 2:
             b0, s0 = points[0]
-            return s0 + (beat_time - b0) * 0.5
-        idx = 0
-        while idx < len(points) - 2 and beat_time > points[idx + 1][0]:
-            idx += 1
-        (b0, s0), (b1, s1) = points[idx], points[idx + 1]
-        return s0 + (beat_time - b0) * (s1 - s0) / (b1 - b0)
+            seconds = s0 + (beat_time - b0) * 0.5
+        else:
+            idx = 0
+            while idx < len(points) - 2 and beat_time > points[idx + 1][0]:
+                idx += 1
+            (b0, s0), (b1, s1) = points[idx], points[idx + 1]
+            seconds = s0 + (beat_time - b0) * (s1 - s0) / (b1 - b0)
+        return seconds * self.sample_rate
 
-    def add_warp_marker(self, spec):
-        self.calls.append(("add_warp_marker", dict(spec)))
+    def add_warp_marker(self, warp_marker):
+        if not isinstance(warp_marker, FakeWarpMarker):
+            raise TypeError(
+                "add_warp_marker requires Live.Clip.WarpMarker, got "
+                + type(warp_marker).__name__
+            )
+        beat_time = float(warp_marker.beat_time)
+        sample_time = float(warp_marker.sample_time)
+        self.calls.append(("add_warp_marker", sample_time, beat_time))
         if self.ignore_add:
             return
-        beat_time = float(spec["beat_time"])
         if self.override_added_sample_time is not None:
             sample_time = float(self.override_added_sample_time)
-        elif "sample_time" in spec:
-            sample_time = float(spec["sample_time"])
-        else:
-            sample_time = self._interpolate_sample_time(beat_time)
         markers = self._current_markers()
         markers.append((beat_time, sample_time))
         markers.sort(key=lambda pair: pair[0])
@@ -234,7 +250,7 @@ class TestAddWarpMarker:
         )
         assert resp["status"] == "success"
         result = resp["result"]
-        assert clip.calls == [("add_warp_marker", {"beat_time": 2.0})]
+        assert clip.calls == [("add_warp_marker", 1.0, 2.0)]
         assert result["added"] == {"beat_time": 2.0, "sample_time": 1.0}
         assert len(result["before"]) == 2
         assert result["after"] == [
@@ -252,7 +268,7 @@ class TestAddWarpMarker:
             {"track_index": 0, "clip_index": 0, "beat_time": 2.0, "sample_time": 1.15},
         )
         assert resp["status"] == "success"
-        assert clip.calls == [("add_warp_marker", {"beat_time": 2.0, "sample_time": 1.15})]
+        assert clip.calls == [("add_warp_marker", 1.15, 2.0)]
         assert resp["result"]["added"] == {"beat_time": 2.0, "sample_time": 1.15}
 
     def test_refuses_unwarped_clip_without_mutating(self):
@@ -298,6 +314,18 @@ class TestAddWarpMarker:
         assert resp["status"] == "error"
         assert expected in resp["message"]
         assert clip.calls == []
+
+    def test_errors_when_clip_has_invalid_sample_rate(self):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
+        clip.sample_rate = 0.0
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "add_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0},
+        )
+        assert resp["status"] == "error"
+        assert "invalid sample_rate" in resp["message"]
 
     def test_errors_when_live_ignores_add(self):
         clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
