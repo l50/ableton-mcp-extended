@@ -183,7 +183,9 @@ def back_to_arrangement(
     Session clips and sets ``track.back_to_arranger = False`` only on those
     tracks so unselected tracks keep playing in Session View (Live keeps
     ``song.back_to_arranger`` true while any other track remains overridden and
-    clears it once none remain). Reads the state back after Live commits it.
+    clears it once none remain; requires Live 12+ per-track
+    ``back_to_arranger`` and refuses before changing anything on older Live
+    versions). Reads the state back after Live commits it.
 
     Parameters:
     - track_indices: Optional list of 1-based session track numbers to return

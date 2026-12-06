@@ -165,6 +165,18 @@ class _FakeTrack:
             self._song._sync_back_to_arranger()
 
 
+class _FakeLive11Track(_FakeTrack):
+    """Models a Live 11 Track, which has no per-track back_to_arranger attribute."""
+
+    @property
+    def back_to_arranger(self):
+        raise AttributeError("'Track' object has no attribute 'back_to_arranger'")
+
+    @back_to_arranger.setter
+    def back_to_arranger(self, _value):
+        raise AttributeError("'Track' object has no attribute 'back_to_arranger'")
+
+
 class _FakeSong:
     """Models Ableton Live's LOM back_to_arranger semantics.
 
@@ -412,6 +424,89 @@ class TestRemoteBackToArrangement:
         assert guitar.bta_writes == [False]
         assert drums.bta_writes == []
         assert song.bta_writes == []
+        assert song.back_to_arranger is False
+
+    def test_per_track_refused_without_mutation_when_live_lacks_track_bta(self):
+        guitar = _FakeLive11Track(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+        )
+        drums = _FakeLive11Track(
+            "Drums",
+            session_clips=[_FakeSessionClip("Beat", is_playing=True)],
+        )
+        song = _FakeSong([guitar, drums], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command(
+            {"type": "back_to_arrangement", "params": {"track_indices": [0, 1]}}
+        )
+
+        assert response["status"] == "error"
+        assert "omit track_indices" in response["message"]
+        assert guitar.stop_all_calls == []
+        assert drums.stop_all_calls == []
+        assert guitar.clip_slots[0].clip.is_playing is True
+        assert drums.clip_slots[0].clip.is_playing is True
+        assert song.bta_writes == []
+        assert song.back_to_arranger is True
+
+    def test_per_track_precheck_blocks_partial_mutation_across_multiple_tracks(self):
+        guitar = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+            back_to_arranger=True,
+        )
+        drums = _FakeLive11Track(
+            "Drums",
+            session_clips=[_FakeSessionClip("Beat", is_playing=True)],
+        )
+        song = _FakeSong([guitar, drums], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command(
+            {"type": "back_to_arrangement", "params": {"track_indices": [0, 1]}}
+        )
+
+        assert response["status"] == "error"
+        assert "omit track_indices" in response["message"]
+        assert guitar.stop_all_calls == []
+        assert guitar.bta_writes == []
+        assert guitar.back_to_arranger is True
+        assert guitar.clip_slots[0].clip.is_playing is True
+        assert drums.stop_all_calls == []
+        assert drums.clip_slots[0].clip.is_playing is True
+        assert song.bta_writes == []
+        assert song.back_to_arranger is True
+
+    def test_global_back_to_arrangement_succeeds_on_live_11_tracks(self):
+        guitar = _FakeLive11Track(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+        )
+        drums = _FakeLive11Track(
+            "Drums",
+            session_clips=[_FakeSessionClip("Beat", is_playing=True)],
+        )
+        song = _FakeSong([guitar, drums], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command({"type": "back_to_arrangement", "params": {}})
+
+        assert response == {
+            "status": "success",
+            "result": {
+                "back_to_arranger": False,
+                "stopped_tracks": [
+                    {"index": 0, "name": "Guitar"},
+                    {"index": 1, "name": "Drums"},
+                ],
+                "overridden_tracks": [],
+            },
+        }
+        assert guitar.stop_all_calls == [False]
+        assert drums.stop_all_calls == [False]
+        assert song.bta_writes == [False]
         assert song.back_to_arranger is False
 
     @pytest.mark.parametrize("bad_indices", [[-1], [2], [0, 2], [99]])
@@ -829,3 +924,27 @@ class TestBackToArrangementTool:
         assert reply["back_to_arranger"] is True
         assert reply["stopped_tracks"] == [{"track_index": 1, "name": "Guitar"}]
         assert reply["overridden_tracks"] == [{"track_index": 1, "name": "Guitar"}]
+
+    def test_end_to_end_live_11_per_track_refused_without_mutation(self):
+        guitar = _FakeLive11Track(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+        )
+        bass = _FakeLive11Track(
+            "Bass",
+            session_clips=[_FakeSessionClip("Bass Loop", is_playing=True)],
+        )
+        song = _FakeSong([guitar, bass], back_to_arranger=True)
+        script = _make_script(song)
+        bridge = _RemoteScriptBridge(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            reply = tools.arrangement.back_to_arrangement(CTX, track_indices=[1, 2])
+
+        assert reply.startswith("Error returning to arrangement:")
+        assert "omit track_indices" in reply
+        assert guitar.stop_all_calls == []
+        assert bass.stop_all_calls == []
+        assert guitar.clip_slots[0].clip.is_playing is True
+        assert bass.clip_slots[0].clip.is_playing is True
+        assert song.back_to_arranger is True

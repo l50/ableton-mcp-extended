@@ -3443,13 +3443,14 @@ class AbletonMCP(ControlSurface):
     def _back_to_arrangement_steps(self, params):
         """Stop playing Session clips, return targeted tracks to Arrangement, and read state back.
 
-        A stepped handler (see _run_steps): validates track_indices before
-        changing anything, stops playing or triggered Session clips on the
-        selected tracks, clears track.back_to_arranger on each targeted track
-        when track_indices is given (leaving unselected tracks' Session playback
-        untouched) or clears song.back_to_arranger globally when omitted, yields
-        one tick for Live to commit the change, and reads back
-        song.back_to_arranger and any still-overridden tracks.
+        A stepped handler (see _run_steps): validates track_indices and
+        per-track back_to_arranger support before changing anything, stops
+        playing or triggered Session clips on the selected tracks, clears
+        track.back_to_arranger on each targeted track when track_indices is
+        given (leaving unselected tracks' Session playback untouched) or clears
+        song.back_to_arranger globally when omitted, yields one tick for Live
+        to commit the change, and reads back song.back_to_arranger and any
+        still-overridden tracks.
         """
         try:
             tracks = list(self._song.tracks)
@@ -3458,6 +3459,13 @@ class AbletonMCP(ControlSurface):
                 target_tracks = list(enumerate(tracks))
             else:
                 target_tracks = [(idx, tracks[idx]) for idx in indices]
+                for _, track in target_tracks:
+                    if not hasattr(track, "back_to_arranger"):
+                        raise RuntimeError(
+                            "This Live version does not expose per-track "
+                            "back_to_arranger; omit track_indices to return "
+                            "all tracks to the arrangement"
+                        )
 
             stopped_tracks = []
             for idx, track in target_tracks:
