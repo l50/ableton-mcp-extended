@@ -71,6 +71,8 @@ READ_COMMANDS = [
     ("get_chain_info", {"track_index": 1, "device_index": 2, "chain_index": 3},
      "_get_chain_info", (1, 2, 3)),
     ("get_drum_pad_info", {"track_index": 1, "device_index": 2}, "_get_drum_pad_info", (1, 2)),
+    ("get_clip_warp_markers", {"track_index": 1, "clip_index": 2}, "_get_clip_warp_markers",
+     ({"track_index": 1, "clip_index": 2},)),
 ]
 
 WRITE_COMMANDS = [

@@ -39,6 +39,7 @@ MAIN_THREAD_COMMANDS = (
     "add_notes_to_arrangement_clip",
     "remove_arrangement_clip_notes", "set_arrangement_clip_bounds",
     "set_arrangement_clip_end", "split_arrangement_clip",
+    "add_warp_marker", "move_warp_marker", "remove_warp_marker",
     "set_device_parameter", "set_device_enabled",
     "delete_device", "navigate_preset",
     "delete_track", "select_track", "duplicate_track",
@@ -55,6 +56,12 @@ AUDIO_CLIP_PROPERTIES = ("file_path", "warping", "warp_mode", "gain",
                          "pitch_coarse", "pitch_fine")
 # Beats or seconds: below this, two clip times count as equal.
 CLIP_TIME_TOLERANCE = 1e-3
+# Beat tolerance for matching an existing warp marker and verifying read-back.
+WARP_MARKER_TOLERANCE = 1e-4
+# Sample-time tolerance (seconds) when verifying an explicit sample_time read-back.
+WARP_SAMPLE_TIME_TOLERANCE = 1e-3
+# Minimum beat separation from a neighbouring marker when moving a warp marker.
+WARP_MARKER_MIN_GAP = 1e-6
 # Room left between the last clip on a track and a temporary staged copy.
 STAGING_GAP_BEATS = 16.0
 # Live's arrangement range, in beats (Track.create_midi_clip's documented limit).
@@ -482,6 +489,18 @@ class AbletonMCP(ControlSurface):
                             self._run_steps(self._split_arrangement_clip(params),
                                             response_queue)
                             return
+                        elif command_type == "add_warp_marker":
+                            self._run_steps(self._add_warp_marker(params),
+                                            response_queue)
+                            return
+                        elif command_type == "move_warp_marker":
+                            self._run_steps(self._move_warp_marker(params),
+                                            response_queue)
+                            return
+                        elif command_type == "remove_warp_marker":
+                            self._run_steps(self._remove_warp_marker(params),
+                                            response_queue)
+                            return
                         # Device modifying commands
                         elif command_type == "sample_automation":
                             self._run_steps(self._sample_automation(params),
@@ -608,6 +627,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_automation_parameter(params)
             elif command_type == "get_arrangement_clip_notes":
                 response["result"] = self._get_arrangement_clip_notes(params)
+            elif command_type == "get_clip_warp_markers":
+                response["result"] = self._get_clip_warp_markers(params)
             # Device read-only commands
             elif command_type == "get_device_parameters":
                 ti = params.get("track_index", 0)
@@ -4501,6 +4522,283 @@ class AbletonMCP(ControlSurface):
         if value is None:
             raise ValueError("Give {0}, in song beats".format(name))
         return float(value)
+
+    # ── Arrangement audio clip warp markers ──────────────────────────────
+
+    @staticmethod
+    def _require_int_param(params, name):
+        value = params.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("{0} must be an integer".format(name))
+        return value
+
+    @staticmethod
+    def _require_finite_float_param(params, name):
+        value = params.get(name)
+        if isinstance(value, bool) or value is None:
+            raise ValueError("{0} must be a finite number".format(name))
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("{0} must be a finite number".format(name))
+        if math.isnan(num) or math.isinf(num):
+            raise ValueError("{0} must be a finite number".format(name))
+        return num
+
+    def _resolve_warped_audio_clip(self, track_index, clip_index):
+        """Resolve an arrangement clip and require that it is a warped audio clip."""
+        tracks = list(self._song.tracks)
+        if track_index < 0 or track_index >= len(tracks):
+            range_hint = " (1-{0})".format(len(tracks)) if tracks else ""
+            raise IndexError(
+                "track_index {0} is out of range: the Set has {1} track(s){2}".format(
+                    track_index + 1, len(tracks), range_hint))
+        track = tracks[track_index]
+        clips = list(track.arrangement_clips)
+        if clip_index < 0 or clip_index >= len(clips):
+            range_hint = " (1-{0})".format(len(clips)) if clips else ""
+            raise IndexError(
+                "clip_index {0} is out of range: track '{1}' has {2} arrangement clip(s){3}".format(
+                    clip_index + 1, track.name, len(clips), range_hint))
+        clip = clips[clip_index]
+        clip_label = clip.name or "(unnamed)"
+        if not getattr(clip, "is_audio_clip", False):
+            raise ValueError(
+                "Clip '{0}' (clip_index {1}) on track '{2}' is not an audio clip; "
+                "warp markers are only supported on warped audio clips".format(
+                    clip_label, clip_index + 1, track.name))
+        if not getattr(clip, "warping", False):
+            raise ValueError(
+                "Clip '{0}' (clip_index {1}) on track '{2}' is not warped; "
+                "enable warping on the clip before reading or editing warp markers".format(
+                    clip_label, clip_index + 1, track.name))
+        return track, clip
+
+    @staticmethod
+    def _read_warp_markers(clip):
+        """Return a clip's warp markers as [{beat_time, sample_time}] sorted by beat_time."""
+        markers = []
+        for marker in clip.warp_markers:
+            if isinstance(marker, dict):
+                beat_time = float(marker["beat_time"])
+                sample_time = float(marker["sample_time"])
+            else:
+                beat_time = float(marker.beat_time)
+                sample_time = float(marker.sample_time)
+            markers.append({
+                "beat_time": beat_time,
+                "sample_time": sample_time,
+            })
+        markers.sort(key=lambda m: m["beat_time"])
+        return markers
+
+    @staticmethod
+    def _find_warp_marker_index(markers, beat_time, tolerance=WARP_MARKER_TOLERANCE):
+        """Return the index of the warp marker closest to beat_time within tolerance, or None."""
+        best_idx = None
+        best_dist = None
+        for idx, marker in enumerate(markers):
+            dist = abs(marker["beat_time"] - beat_time)
+            if dist <= tolerance and (best_dist is None or dist < best_dist):
+                best_idx = idx
+                best_dist = dist
+        return best_idx
+
+    @staticmethod
+    def _format_existing_beats(markers):
+        if not markers:
+            return "none"
+        return ", ".join("{0:.6g}".format(m["beat_time"]) for m in markers)
+
+    @staticmethod
+    def _call_add_warp_marker(clip, beat_time, sample_time=None):
+        """Invoke Live's Clip.add_warp_marker for a warped audio clip."""
+        spec = {"beat_time": beat_time}
+        if sample_time is not None:
+            spec["sample_time"] = sample_time
+        clip.add_warp_marker(spec)
+
+    def _get_clip_warp_markers(self, params):
+        """Read all warp markers of a warped arrangement audio clip."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            markers = self._read_warp_markers(clip)
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "warp_markers": markers,
+            }
+        except Exception as e:
+            self.log_message("Error getting clip warp markers: " + str(e))
+            raise
+
+    def _add_warp_marker(self, params):
+        """Add a warp marker to a warped arrangement audio clip and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            raw_sample_time = params.get("sample_time")
+            sample_time = None
+            if raw_sample_time is not None:
+                sample_time = self._require_finite_float_param(params, "sample_time")
+                if sample_time < 0.0:
+                    raise ValueError("sample_time must be >= 0, got {0}".format(sample_time))
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            existing_idx = self._find_warp_marker_index(before, beat_time)
+            if existing_idx is not None:
+                raise ValueError(
+                    "A warp marker already exists at beat_time {0} on clip '{1}'".format(
+                        before[existing_idx]["beat_time"], clip_label))
+            if sample_time is not None:
+                prev_marker = None
+                next_marker = None
+                for marker in before:
+                    if marker["beat_time"] < beat_time:
+                        prev_marker = marker
+                    elif marker["beat_time"] > beat_time and next_marker is None:
+                        next_marker = marker
+                if prev_marker is not None and sample_time <= prev_marker["sample_time"]:
+                    raise ValueError(
+                        "sample_time {0} at beat_time {1} must be greater than the previous "
+                        "warp marker's sample_time {2} (at beat_time {3})".format(
+                            sample_time, beat_time,
+                            prev_marker["sample_time"], prev_marker["beat_time"]))
+                if next_marker is not None and sample_time >= next_marker["sample_time"]:
+                    raise ValueError(
+                        "sample_time {0} at beat_time {1} must be less than the next "
+                        "warp marker's sample_time {2} (at beat_time {3})".format(
+                            sample_time, beat_time,
+                            next_marker["sample_time"], next_marker["beat_time"]))
+            self._call_add_warp_marker(clip, beat_time, sample_time)
+            yield
+            after = self._read_warp_markers(clip)
+            added_idx = self._find_warp_marker_index(after, beat_time)
+            if added_idx is None:
+                raise RuntimeError(
+                    "Live did not add a warp marker at beat_time {0} on clip '{1}'".format(
+                        beat_time, clip_label))
+            added = after[added_idx]
+            if (sample_time is not None and
+                    abs(added["sample_time"] - sample_time) > WARP_SAMPLE_TIME_TOLERANCE):
+                raise RuntimeError(
+                    "Live placed warp marker at beat_time {0} with sample_time {1}, "
+                    "not requested {2}".format(
+                        added["beat_time"], added["sample_time"], sample_time))
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "added": added,
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error adding warp marker: " + str(e))
+            raise
+
+    def _move_warp_marker(self, params):
+        """Move an existing warp marker by beat_time_distance and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            distance = self._require_finite_float_param(params, "beat_time_distance")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            idx = self._find_warp_marker_index(before, beat_time)
+            if idx is None:
+                raise ValueError(
+                    "No warp marker found at beat_time {0} on clip '{1}' "
+                    "(existing beat_times: {2})".format(
+                        beat_time, clip_label, self._format_existing_beats(before)))
+            old_beat = before[idx]["beat_time"]
+            target_beat = old_beat + distance
+            if idx > 0:
+                prev_beat = before[idx - 1]["beat_time"]
+                if target_beat <= prev_beat + WARP_MARKER_MIN_GAP:
+                    raise ValueError(
+                        "Cannot move warp marker at beat_time {0} by {1} (to {2}): "
+                        "would cross or reach the previous warp marker at beat_time {3}".format(
+                            old_beat, distance, target_beat, prev_beat))
+            if idx < len(before) - 1:
+                next_beat = before[idx + 1]["beat_time"]
+                if target_beat >= next_beat - WARP_MARKER_MIN_GAP:
+                    raise ValueError(
+                        "Cannot move warp marker at beat_time {0} by {1} (to {2}): "
+                        "would cross or reach the next warp marker at beat_time {3}".format(
+                            old_beat, distance, target_beat, next_beat))
+            if distance != 0.0:
+                clip.move_warp_marker(old_beat, distance)
+                yield
+            after = self._read_warp_markers(clip)
+            moved_idx = self._find_warp_marker_index(after, target_beat)
+            if moved_idx is None:
+                raise RuntimeError(
+                    "Live did not move warp marker from beat_time {0} to {1} on clip '{2}'".format(
+                        old_beat, target_beat, clip_label))
+            moved_marker = after[moved_idx]
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "moved": {
+                    "from_beat_time": old_beat,
+                    "to_beat_time": moved_marker["beat_time"],
+                    "beat_time_distance": distance,
+                    "sample_time": moved_marker["sample_time"],
+                },
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error moving warp marker: " + str(e))
+            raise
+
+    def _remove_warp_marker(self, params):
+        """Remove an existing warp marker at beat_time and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            idx = self._find_warp_marker_index(before, beat_time)
+            if idx is None:
+                raise ValueError(
+                    "No warp marker found at beat_time {0} on clip '{1}' "
+                    "(existing beat_times: {2})".format(
+                        beat_time, clip_label, self._format_existing_beats(before)))
+            removed = before[idx]
+            clip.remove_warp_marker(removed["beat_time"])
+            yield
+            after = self._read_warp_markers(clip)
+            if self._find_warp_marker_index(after, removed["beat_time"]) is not None:
+                raise RuntimeError(
+                    "Live did not remove warp marker at beat_time {0} on clip '{1}'".format(
+                        removed["beat_time"], clip_label))
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "removed": removed,
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error removing warp marker: " + str(e))
+            raise
 
     def _split_arrangement_clip(self, params):
         """Split an arrangement clip (MIDI or audio) at a song beat.

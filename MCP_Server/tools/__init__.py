@@ -21,6 +21,7 @@ from MCP_Server.tools import (
     track_delay,
     tracks,
     ui_state,
+    warp_markers,
 )
 
 TOOL_MODULES = (
@@ -41,4 +42,5 @@ TOOL_MODULES = (
     track_delay,
     plugin_window,
     meters,
+    warp_markers,
 )
