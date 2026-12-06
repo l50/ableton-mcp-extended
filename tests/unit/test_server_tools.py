@@ -665,23 +665,35 @@ class TestArrangementTools:
         state = "enabled" if params["enabled"] else "disabled"
         assert out == f"Loop {state}: bars 2-4 (start beat 4, length 8 beats)"
 
-    @pytest.mark.parametrize("kwargs,time_val,label", [
-        ({"bar": 5, "name": "Drop"}, 16.0, "bar 5"),
-        ({"beat": 3.0, "name": "Pickup"}, 3.0, "bar ?"),
+    @pytest.mark.parametrize("kwargs,time_val,expected_reply,expected_out", [
+        ({"bar": 5, "name": "Drop"}, 16.0, {"time": 16.0, "name": "Drop"},
+         "Created cue point 'Drop' at bar 5 (time: 16.0 beats)"),
+        ({"bar": 82, "beat": 2, "name": "MUTE (bar 82 beat 3)"}, 326.0,
+         {"time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+         "Created cue point 'MUTE (bar 82 beat 3)' at bar 82 (time: 326.0 beats)"),
+        ({"beat": 3.0, "name": "Pickup"}, 3.0, {"time": 3.0, "name": "Pickup"},
+         "Created cue point 'Pickup' at bar 1 (time: 3.0 beats)"),
     ])
-    def test_create_cue_point(self, kwargs, time_val, label):
-        out, fake = run_tool(tools.arrangement.create_cue_point, {"get_session_info": SIG_4_4}, **kwargs)
+    def test_create_cue_point(self, kwargs, time_val, expected_reply, expected_out):
+        replies = {"get_session_info": SIG_4_4, "create_cue_point": expected_reply}
+        out, fake = run_tool(tools.arrangement.create_cue_point, replies, **kwargs)
         assert fake.sent("create_cue_point") == [{"time": time_val, "name": kwargs["name"]}]
-        assert out == f"Created cue point '{kwargs['name']}' at {label}"
+        assert out == expected_out
 
-    @pytest.mark.parametrize("kwargs,time_val,label", [
-        ({"bar": 2}, 4.0, "bar 2"),
-        ({"beat": 3.0}, 3.0, "bar ?"),
+    @pytest.mark.parametrize("kwargs,time_val,expected_reply,expected_out", [
+        ({"bar": 2}, 4.0, {"deleted": True, "time": 4.0, "name": "Intro"},
+         "Deleted cue point 'Intro' at bar 2 (time: 4.0 beats)"),
+        ({"bar": 82, "beat": 2}, 326.0,
+         {"deleted": True, "time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+         "Deleted cue point 'MUTE (bar 82 beat 3)' at bar 82 (time: 326.0 beats)"),
+        ({"beat": 3.0}, 3.0, {"deleted": True, "time": 3.0, "name": ""},
+         "Deleted cue point at bar 1 (time: 3.0 beats)"),
     ])
-    def test_delete_cue_point(self, kwargs, time_val, label):
-        out, fake = run_tool(tools.arrangement.delete_cue_point, {"get_session_info": SIG_4_4}, **kwargs)
+    def test_delete_cue_point(self, kwargs, time_val, expected_reply, expected_out):
+        replies = {"get_session_info": SIG_4_4, "delete_cue_point": expected_reply}
+        out, fake = run_tool(tools.arrangement.delete_cue_point, replies, **kwargs)
         assert fake.sent("delete_cue_point") == [{"time": time_val}]
-        assert out == f"Deleted cue point at {label}"
+        assert out == expected_out
 
     @pytest.mark.parametrize("kwargs,position,length", [
         ({"start_bar": 3, "end_bar": 5}, 8.0, 8.0),

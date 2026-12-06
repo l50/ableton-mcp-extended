@@ -71,6 +71,8 @@ READ_COMMANDS = [
     ("get_chain_info", {"track_index": 1, "device_index": 2, "chain_index": 3},
      "_get_chain_info", (1, 2, 3)),
     ("get_drum_pad_info", {"track_index": 1, "device_index": 2}, "_get_drum_pad_info", (1, 2)),
+    ("get_clip_warp_markers", {"track_index": 1, "clip_index": 2}, "_get_clip_warp_markers",
+     ({"track_index": 1, "clip_index": 2},)),
 ]
 
 WRITE_COMMANDS = [
@@ -94,8 +96,6 @@ WRITE_COMMANDS = [
      "_load_set_track", ({"als_path": "Places/Vault/Song.als", "track_name": "Lead"},)),
     ("set_song_time", {"time": 4.0}, "_set_song_time", (4.0,)),
     ("jump_to_cue", {"direction": "next"}, "_jump_to_cue", ("next", None)),
-    ("create_cue_point", {"time": 4.0, "name": "Drop"}, "_create_cue_point", (4.0, "Drop")),
-    ("delete_cue_point", {"time": 4.0}, "_delete_cue_point", (4.0,)),
     ("create_arrangement_clip", {"track_index": 1, "position": 4.0, "length": 8.0},
      "_create_arrangement_clip", (1, 4.0, 8.0, "")),
     ("create_arrangement_clip", {"track_index": 1, "position": 4.0, "length": 8.0, "name": "Verse"},

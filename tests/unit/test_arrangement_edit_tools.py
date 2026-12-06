@@ -299,3 +299,64 @@ class TestTrimSplitTools:
                      {"split_arrangement_clip": RuntimeError("Beat 3 is not inside clip")},
                      track_index=1, clip_index=1, beat=3.0)
         assert out == "Error splitting arrangement clip: Beat 3 is not inside clip"
+
+
+# ── #47 cue points ───────────────────────────────────────────────────
+
+
+class TestCuePointTools:
+    def test_create_with_bar_and_beat_offset_reports_actual_bar_time_and_name(self):
+        replies = {
+            "get_session_info": SIG_4_4,
+            "create_cue_point": {"time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+        }
+        out, fake = run(
+            arrangement.create_cue_point,
+            replies,
+            bar=82,
+            beat=2,
+            name="MUTE (bar 82 beat 3)",
+        )
+        assert fake.sent("create_cue_point") == [
+            {"time": 326.0, "name": "MUTE (bar 82 beat 3)"}
+        ]
+        assert out == "Created cue point 'MUTE (bar 82 beat 3)' at bar 82 (time: 326.0 beats)"
+
+    def test_create_blank_name_reports_lives_default_name(self):
+        replies = {
+            "get_session_info": SIG_4_4,
+            "create_cue_point": {"time": 16.0, "name": "4"},
+        }
+        out, fake = run(arrangement.create_cue_point, replies, bar=5)
+        assert fake.sent("create_cue_point") == [{"time": 16.0, "name": ""}]
+        assert out == "Created cue point '4' at bar 5 (time: 16.0 beats)"
+
+    def test_create_respects_3_4_time_signature_with_beat_offset(self):
+        replies = {
+            "get_session_info": {"signature_numerator": 3, "signature_denominator": 4},
+            "create_cue_point": {"time": 13.5, "name": "Hit"},
+        }
+        out, fake = run(arrangement.create_cue_point, replies, bar=5, beat=1.5, name="Hit")
+        assert fake.sent("create_cue_point") == [{"time": 13.5, "name": "Hit"}]
+        assert out == "Created cue point 'Hit' at bar 5 (time: 13.5 beats)"
+
+    def test_delete_with_bar_and_beat_offset_reports_actual_cue(self):
+        replies = {
+            "get_session_info": SIG_4_4,
+            "delete_cue_point": {"deleted": True, "time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+        }
+        out, fake = run(arrangement.delete_cue_point, replies, bar=82, beat=2)
+        assert fake.sent("delete_cue_point") == [{"time": 326.0}]
+        assert out == "Deleted cue point 'MUTE (bar 82 beat 3)' at bar 82 (time: 326.0 beats)"
+
+    @pytest.mark.parametrize("tool,kwargs,message", [
+        (arrangement.create_cue_point, {"bar": -1}, "bar must be >= 0"),
+        (arrangement.create_cue_point, {"bar": 1, "beat": -0.5}, "beat must be >= 0"),
+        (arrangement.delete_cue_point, {"bar": -2}, "bar must be >= 0"),
+        (arrangement.delete_cue_point, {"beat": -1.0}, "beat must be >= 0"),
+    ])
+    def test_negative_positions_are_refused(self, tool, kwargs, message):
+        out, fake = run(tool, {"get_session_info": SIG_4_4}, **kwargs)
+        assert message in out
+        assert fake.sent("create_cue_point") == []
+        assert fake.sent("delete_cue_point") == []

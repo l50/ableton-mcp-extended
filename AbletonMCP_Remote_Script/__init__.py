@@ -39,6 +39,7 @@ MAIN_THREAD_COMMANDS = (
     "add_notes_to_arrangement_clip",
     "remove_arrangement_clip_notes", "set_arrangement_clip_bounds",
     "set_arrangement_clip_end", "split_arrangement_clip",
+    "add_warp_marker", "move_warp_marker", "remove_warp_marker",
     "set_device_parameter", "set_device_enabled",
     "delete_device", "navigate_preset",
     "delete_track", "select_track", "duplicate_track",
@@ -46,7 +47,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
-    "set_take_lane_name",
+    "set_take_lane_name", "comp_take_lane_region",
     "load_set_track",
     "back_to_arrangement",
 )
@@ -56,6 +57,12 @@ AUDIO_CLIP_PROPERTIES = ("file_path", "warping", "warp_mode", "gain",
                          "pitch_coarse", "pitch_fine")
 # Beats or seconds: below this, two clip times count as equal.
 CLIP_TIME_TOLERANCE = 1e-3
+# Beat tolerance for matching an existing warp marker and verifying read-back.
+WARP_MARKER_TOLERANCE = 1e-4
+# Sample-time tolerance (seconds) when verifying warp marker sample_time read-back.
+WARP_SAMPLE_TIME_TOLERANCE = 1e-3
+# Minimum beat separation from a neighbouring marker when moving a warp marker.
+WARP_MARKER_MIN_GAP = 1e-6
 # Room left between the last clip on a track and a temporary staged copy.
 STAGING_GAP_BEATS = 16.0
 # Live's arrangement range, in beats (Track.create_midi_clip's documented limit).
@@ -71,6 +78,11 @@ AUTOMATION_MAX_FORMAT_VALUES = 512
 METER_MIN_DURATION_MS = 1
 METER_MAX_DURATION_MS = 5000
 METER_MAX_SAMPLES = 1000
+# Cue point matching tolerance (beats), playhead/verification tolerance, and
+# maximum main-thread ticks to wait for Live to apply current_song_time.
+CUE_TIME_TOLERANCE = 0.01
+CUE_PLAYHEAD_TOLERANCE = 1e-3
+CUE_SETTLE_MAX_TICKS = 15
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -402,10 +414,16 @@ class AbletonMCP(ControlSurface):
                         elif command_type == "create_cue_point":
                             time_val = params.get("time", 0.0)
                             name = params.get("name", "")
-                            result = self._create_cue_point(time_val, name)
+                            self._run_steps(
+                                self._create_cue_point(time_val, name),
+                                response_queue)
+                            return
                         elif command_type == "delete_cue_point":
                             time_val = params.get("time", 0.0)
-                            result = self._delete_cue_point(time_val)
+                            self._run_steps(
+                                self._delete_cue_point(time_val),
+                                response_queue)
+                            return
                         elif command_type == "create_arrangement_clip":
                             ti = params.get("track_index", 0)
                             pos = params.get("position", 0.0)
@@ -477,6 +495,18 @@ class AbletonMCP(ControlSurface):
                             self._run_steps(self._split_arrangement_clip(params),
                                             response_queue)
                             return
+                        elif command_type == "add_warp_marker":
+                            self._run_steps(self._add_warp_marker(params),
+                                            response_queue)
+                            return
+                        elif command_type == "move_warp_marker":
+                            self._run_steps(self._move_warp_marker(params),
+                                            response_queue)
+                            return
+                        elif command_type == "remove_warp_marker":
+                            self._run_steps(self._remove_warp_marker(params),
+                                            response_queue)
+                            return
                         # Device modifying commands
                         elif command_type == "sample_automation":
                             self._run_steps(self._sample_automation(params),
@@ -484,6 +514,10 @@ class AbletonMCP(ControlSurface):
                             return
                         elif command_type == "set_take_lane_name":
                             result = self._set_take_lane_name(params)
+                        elif command_type == "comp_take_lane_region":
+                            self._run_steps(self._comp_take_lane_region(params),
+                                            response_queue)
+                            return
                         elif command_type == "set_device_parameter":
                             ti = params.get("track_index", 0)
                             di = params.get("device_index", 0)
@@ -603,6 +637,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_automation_parameter(params)
             elif command_type == "get_arrangement_clip_notes":
                 response["result"] = self._get_arrangement_clip_notes(params)
+            elif command_type == "get_clip_warp_markers":
+                response["result"] = self._get_clip_warp_markers(params)
             # Device read-only commands
             elif command_type == "get_device_parameters":
                 ti = params.get("track_index", 0)
@@ -3473,37 +3509,220 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error jumping to cue: " + str(e))
             raise
 
-    def _create_cue_point(self, time, name=""):
-        """Create a cue point at the given time."""
-        try:
-            for cp in tuple(self._song.cue_points):
-                if abs(cp.time - time) < 0.01:
-                    raise ValueError("Cue point already exists at this position: " + cp.name)
-            self._song.current_song_time = time
+    def _find_cue_at(self, time):
+        """Return the cue point closest to time within CUE_TIME_TOLERANCE, or None."""
+        matches = [
+            cp for cp in tuple(self._song.cue_points)
+            if abs(cp.time - time) < CUE_TIME_TOLERANCE
+        ]
+        if not matches:
+            return None
+        return min(matches, key=lambda cp: abs(cp.time - time))
+
+    @staticmethod
+    def _cue_snapshots_match(expected, actual):
+        """Whether two sorted (time, name) cue-point snapshots match."""
+        if len(expected) != len(actual):
+            return False
+        for (exp_time, exp_name), (act_time, act_name) in zip(expected, actual):
+            if abs(exp_time - act_time) > CUE_PLAYHEAD_TOLERANCE or exp_name != act_name:
+                return False
+        return True
+
+    def _stray_cue_times(self, before_times):
+        """Cue times present now that were not present in before_times."""
+        after_times = sorted(cp.time for cp in tuple(self._song.cue_points))
+        return [
+            t for t in after_times
+            if not any(abs(t - old) <= CUE_PLAYHEAD_TOLERANCE for old in before_times)
+        ]
+
+    def _remove_stray_cue(self, stray_time, expected_cues):
+        """Remove a stray cue at stray_time and verify cue_points matches expected_cues."""
+        yield from self._set_song_time_and_wait(stray_time)
+        still_present = self._find_cue_at(stray_time)
+        if still_present is not None and abs(still_present.time - stray_time) <= CUE_PLAYHEAD_TOLERANCE:
             self._song.set_or_delete_cue()
+            yield
+        after_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+        if not self._cue_snapshots_match(expected_cues, after_cues):
+            raise RuntimeError(
+                "stray cue at beat {0} could not be cleanly removed".format(stray_time)
+            )
+
+    def _set_song_time_and_wait(self, target_time):
+        """Move current_song_time to target_time and yield until Live applies it.
+
+        A step generator for use with ``yield from``. Live applies writes to
+        current_song_time only after the current main-thread tick ends, so
+        toggling a cue point on the same tick acts on the previous playhead.
+        """
+        self._song.current_song_time = target_time
+        for _ in range(CUE_SETTLE_MAX_TICKS):
+            yield
+            actual = self._song.current_song_time
+            if abs(actual - target_time) <= CUE_PLAYHEAD_TOLERANCE:
+                return actual
+        raise RuntimeError(
+            "Playhead did not move to requested beat {0} (current_song_time is {1})".format(
+                target_time, self._song.current_song_time
+            )
+        )
+
+    def _create_cue_point(self, time, name=""):
+        """Create a cue point at the given beat, waiting for Live to apply the playhead.
+
+        A stepped handler (see _run_steps). Moves current_song_time, waits for
+        Live to apply it on a later tick, toggles the cue point, and re-reads
+        cue_points to confirm the cue landed at the requested beat. If Live
+        placed the cue at a different beat (for example due to grid snapping),
+        removes that stray cue, verifies removal without touching other cues,
+        and raises RuntimeError. Applies and verifies any requested name,
+        returning the actual time and name.
+        """
+        try:
+            target_time = float(time)
+            if target_time < 0:
+                raise ValueError("Cue point time must be >= 0, got {0}".format(target_time))
+            existing = self._find_cue_at(target_time)
+            if existing is not None:
+                raise ValueError("Cue point already exists at this position: " + existing.name)
+
+            yield from self._set_song_time_and_wait(target_time)
+
+            existing = self._find_cue_at(target_time)
+            if existing is not None:
+                raise ValueError("Cue point already exists at this position: " + existing.name)
+
+            before_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+            before_times = [t for t, _ in before_cues]
+
+            self._song.set_or_delete_cue()
+            yield
+
+            created = self._find_cue_at(target_time)
+            if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
+                stray = self._stray_cue_times(before_times)
+                if len(stray) == 1:
+                    stray_time = stray[0]
+                    try:
+                        yield from self._remove_stray_cue(stray_time, before_cues)
+                    except Exception as cleanup_err:
+                        raise RuntimeError(
+                            "Cue point landed at beat {0} instead of requested beat {1} "
+                            "(Live's grid snapping can cause this), and failed to remove the stray cue: {2}".format(
+                                stray_time, target_time, cleanup_err
+                            )
+                        )
+                    raise RuntimeError(
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); removed the stray cue at beat {0}".format(
+                            stray_time, target_time
+                        )
+                    )
+                if stray:
+                    raise RuntimeError(
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); left unexpected cues untouched: {2}".format(
+                            stray[0], target_time, stray
+                        )
+                    )
+                raise RuntimeError(
+                    "Cue point was not created at requested beat {0}".format(target_time)
+                )
+
             if name:
-                for cp in tuple(self._song.cue_points):
-                    if abs(cp.time - time) < 0.01:
-                        cp.name = name
-                        break
-            return {"time": time, "name": name}
+                created.name = name
+                yield
+                created = self._find_cue_at(target_time)
+                if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
+                    raise RuntimeError(
+                        "Cue point at beat {0} disappeared after naming".format(target_time)
+                    )
+                if created.name != name:
+                    raise RuntimeError(
+                        "Cue point name did not stick at beat {0}: expected '{1}', got '{2}'".format(
+                            created.time, name, created.name
+                        )
+                    )
+
+            return {"time": created.time, "name": created.name}
         except Exception as e:
             self.log_message("Error creating cue point: " + str(e))
             raise
 
     def _delete_cue_point(self, time):
-        """Delete a cue point at the given time."""
+        """Delete the cue point at the given beat, waiting for Live to apply the playhead.
+
+        A stepped handler (see _run_steps). Refuses when no cue point sits at
+        the requested beat, moves current_song_time to that cue's exact time,
+        waits for Live to apply it on a later tick, toggles the cue point, and
+        re-reads cue_points to verify only that cue was removed.
+        """
         try:
-            found = False
-            for cp in self._song.cue_points:
-                if abs(cp.time - time) < 0.01:
-                    found = True
-                    break
-            if not found:
-                raise ValueError("No cue point at this position")
-            self._song.current_song_time = time
+            requested_time = float(time)
+            if requested_time < 0:
+                raise ValueError("Cue point time must be >= 0, got {0}".format(requested_time))
+
+            target = self._find_cue_at(requested_time)
+            if target is None:
+                raise ValueError("No cue point at this position (beat {0})".format(requested_time))
+            target_time = target.time
+
+            yield from self._set_song_time_and_wait(target_time)
+
+            settled_cues = list(self._song.cue_points)
+            matches = [
+                (i, cp) for i, cp in enumerate(settled_cues)
+                if abs(cp.time - target_time) <= CUE_PLAYHEAD_TOLERANCE
+            ]
+            if not matches:
+                raise ValueError("No cue point at this position (beat {0})".format(target_time))
+
+            target_idx, target = min(matches, key=lambda item: abs(item[1].time - target_time))
+            target_time = target.time
+            target_name = target.name
+            expected_remaining = sorted(
+                (cp.time, cp.name) for i, cp in enumerate(settled_cues) if i != target_idx
+            )
+
             self._song.set_or_delete_cue()
-            return {"deleted": True}
+            yield
+
+            after_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+            if not self._cue_snapshots_match(expected_remaining, after_cues):
+                still_there = any(
+                    abs(t - target_time) < CUE_TIME_TOLERANCE and n == target_name
+                    for t, n in after_cues
+                )
+                missing_others = [
+                    (t, n) for t, n in expected_remaining
+                    if not any(
+                        abs(at - t) <= CUE_PLAYHEAD_TOLERANCE and an == n
+                        for at, an in after_cues
+                    )
+                ]
+                if missing_others:
+                    wrong_time, wrong_name = missing_others[0]
+                    raise RuntimeError(
+                        "Deleted wrong cue point '{0}' at beat {1} instead of '{2}' at beat {3}".format(
+                            wrong_name, wrong_time, target_name, target_time
+                        )
+                    )
+                if still_there:
+                    raise RuntimeError(
+                        "Cue point '{0}' at beat {1} was not deleted".format(
+                            target_name, target_time
+                        )
+                    )
+                raise RuntimeError(
+                    "Unexpected cue points after deleting '{0}' at beat {1}: "
+                    "expected {2} remaining, got {3}".format(
+                        target_name, target_time, len(expected_remaining), len(after_cues)
+                    )
+                )
+
+            return {"deleted": True, "time": target_time, "name": target_name}
         except Exception as e:
             self.log_message("Error deleting cue point: " + str(e))
             raise
@@ -3617,9 +3836,14 @@ class AbletonMCP(ControlSurface):
         return track
 
     def _take_lane_clip_info(self, clip, index):
+        """A take-lane clip's place, window and audio file (null for MIDI)."""
+        audio = clip.is_audio_clip
         return {"clip_index": index, "name": clip.name,
                 "start": clip.start_time, "end": clip.end_time,
-                "file": clip.file_path if clip.is_audio_clip else None}
+                "start_marker": self._safe_attr(clip, "start_marker"),
+                "end_marker": self._safe_attr(clip, "end_marker"),
+                "warping": self._safe_attr(clip, "warping") if audio else None,
+                "file": clip.file_path if audio else None}
 
     def _list_take_lanes(self, params):
         track = self._take_lane_track(params)
@@ -4154,12 +4378,11 @@ class AbletonMCP(ControlSurface):
                 return when if when < end else None
         return None
 
-    def _note_events(self, clip):
-        """Every note a MIDI clip plays, as (song beat, pitch, duration, velocity, mute)."""
+    def _segment_note_events(self, clip, segments, end):
+        """Notes *clip* plays across (song_start, clip_from, clip_to) segments before *end*."""
         notes = self._clip_notes(clip, -MAX_ARRANGEMENT_TIME, 2 * MAX_ARRANGEMENT_TIME)
-        end = clip.end_time
         events = []
-        for song, clip_from, clip_to in self._clip_segments(clip):
+        for song, clip_from, clip_to in segments:
             for note in notes:
                 when = song + (note["start_time"] - clip_from)
                 if clip_from <= note["start_time"] < clip_to and when < end:
@@ -4169,6 +4392,10 @@ class AbletonMCP(ControlSurface):
                 raise ValueError("Clip '{0}' plays more than {1} notes; too many to "
                                  "verify".format(clip.name, self.MAX_NOTE_EVENTS))
         return sorted(events)
+
+    def _note_events(self, clip):
+        """Every note a MIDI clip plays, as (song beat, pitch, duration, velocity, mute)."""
+        return self._segment_note_events(clip, self._clip_segments(clip), clip.end_time)
 
     def _clip_reply(self, track, clip):
         """A clip's info, with its current index on the track."""
@@ -4458,6 +4685,330 @@ class AbletonMCP(ControlSurface):
             raise ValueError("Give {0}, in song beats".format(name))
         return float(value)
 
+    # ── Arrangement audio clip warp markers ──────────────────────────────
+
+    @staticmethod
+    def _require_int_param(params, name):
+        value = params.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("{0} must be an integer".format(name))
+        return value
+
+    @staticmethod
+    def _require_finite_float_param(params, name):
+        value = params.get(name)
+        if isinstance(value, bool) or value is None:
+            raise ValueError("{0} must be a finite number".format(name))
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("{0} must be a finite number".format(name))
+        if math.isnan(num) or math.isinf(num):
+            raise ValueError("{0} must be a finite number".format(name))
+        return num
+
+    def _resolve_warped_audio_clip(self, track_index, clip_index):
+        """Resolve an arrangement clip and require that it is a warped audio clip."""
+        tracks = list(self._song.tracks)
+        if track_index < 0 or track_index >= len(tracks):
+            range_hint = " (1-{0})".format(len(tracks)) if tracks else ""
+            raise IndexError(
+                "track_index {0} is out of range: the Set has {1} track(s){2}".format(
+                    track_index + 1, len(tracks), range_hint))
+        track = tracks[track_index]
+        clips = list(track.arrangement_clips)
+        if clip_index < 0 or clip_index >= len(clips):
+            range_hint = " (1-{0})".format(len(clips)) if clips else ""
+            raise IndexError(
+                "clip_index {0} is out of range: track '{1}' has {2} arrangement clip(s){3}".format(
+                    clip_index + 1, track.name, len(clips), range_hint))
+        clip = clips[clip_index]
+        clip_label = clip.name or "(unnamed)"
+        if not getattr(clip, "is_audio_clip", False):
+            raise ValueError(
+                "Clip '{0}' (clip_index {1}) on track '{2}' is not an audio clip; "
+                "warp markers are only supported on warped audio clips".format(
+                    clip_label, clip_index + 1, track.name))
+        if not getattr(clip, "warping", False):
+            raise ValueError(
+                "Clip '{0}' (clip_index {1}) on track '{2}' is not warped; "
+                "enable warping on the clip before reading or editing warp markers".format(
+                    clip_label, clip_index + 1, track.name))
+        return track, clip
+
+    @staticmethod
+    def _read_warp_markers(clip):
+        """Return a clip's warp markers as [{beat_time, sample_time}] sorted by beat_time."""
+        markers = []
+        for marker in clip.warp_markers:
+            if isinstance(marker, dict):
+                beat_time = float(marker["beat_time"])
+                sample_time = float(marker["sample_time"])
+            else:
+                beat_time = float(marker.beat_time)
+                sample_time = float(marker.sample_time)
+            markers.append({
+                "beat_time": beat_time,
+                "sample_time": sample_time,
+            })
+        markers.sort(key=lambda m: m["beat_time"])
+        return markers
+
+    @staticmethod
+    def _find_warp_marker_index(markers, beat_time, tolerance=WARP_MARKER_TOLERANCE):
+        """Return the index of the warp marker closest to beat_time within tolerance, or None."""
+        best_idx = None
+        best_dist = None
+        for idx, marker in enumerate(markers):
+            dist = abs(marker["beat_time"] - beat_time)
+            if dist <= tolerance and (best_dist is None or dist < best_dist):
+                best_idx = idx
+                best_dist = dist
+        return best_idx
+
+    @staticmethod
+    def _format_existing_beats(markers):
+        if not markers:
+            return "none"
+        return ", ".join("{0:.6g}".format(m["beat_time"]) for m in markers)
+
+    @staticmethod
+    def _make_warp_marker(sample_time, beat_time):
+        """Build a Live.Clip.WarpMarker(sample_time, beat_time) specification."""
+        import Live
+        return Live.Clip.WarpMarker(float(sample_time), float(beat_time))
+
+    def _call_add_warp_marker(self, clip, beat_time, sample_time=None):
+        """Invoke Live's Clip.add_warp_marker(Live.Clip.WarpMarker(sample_time, beat_time)).
+
+        Clip.beat_to_sample_time returns sample frames, while WarpMarker.sample_time
+        is in seconds of the audio file, so convert via clip.sample_rate when
+        sample_time is omitted. Returns the resolved sample_time in seconds.
+        """
+        if sample_time is None:
+            sample_rate = float(clip.sample_rate)
+            if math.isnan(sample_rate) or math.isinf(sample_rate) or sample_rate <= 0.0:
+                raise RuntimeError("Clip has invalid sample_rate: {0}".format(sample_rate))
+            sample_frames = float(clip.beat_to_sample_time(float(beat_time)))
+            if math.isnan(sample_frames) or math.isinf(sample_frames):
+                raise RuntimeError(
+                    "Clip returned non-finite sample_frames for beat_time {0}: {1}".format(
+                        beat_time, sample_frames))
+            sample_time = sample_frames / sample_rate
+            if math.isnan(sample_time) or math.isinf(sample_time):
+                raise RuntimeError(
+                    "Clip produced non-finite sample_time for beat_time {0}: {1}".format(
+                        beat_time, sample_time))
+        resolved_sample_time = float(sample_time)
+        marker = self._make_warp_marker(resolved_sample_time, beat_time)
+        clip.add_warp_marker(marker)
+        return resolved_sample_time
+
+    def _get_clip_warp_markers(self, params):
+        """Read all warp markers of a warped arrangement audio clip."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            markers = self._read_warp_markers(clip)
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "warp_markers": markers,
+            }
+        except Exception as e:
+            self.log_message("Error getting clip warp markers: " + str(e))
+            raise
+
+    def _add_warp_marker(self, params):
+        """Add a warp marker to a warped arrangement audio clip and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            raw_sample_time = params.get("sample_time")
+            sample_time = None
+            if raw_sample_time is not None:
+                sample_time = self._require_finite_float_param(params, "sample_time")
+                if sample_time < 0.0:
+                    raise ValueError("sample_time must be >= 0, got {0}".format(sample_time))
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            existing_idx = self._find_warp_marker_index(before, beat_time)
+            if existing_idx is not None:
+                raise ValueError(
+                    "A warp marker already exists at beat_time {0} on clip '{1}'".format(
+                        before[existing_idx]["beat_time"], clip_label))
+            if sample_time is not None:
+                prev_marker = None
+                next_marker = None
+                for marker in before:
+                    if marker["beat_time"] < beat_time:
+                        prev_marker = marker
+                    elif marker["beat_time"] > beat_time and next_marker is None:
+                        next_marker = marker
+                if prev_marker is not None and sample_time <= prev_marker["sample_time"]:
+                    raise ValueError(
+                        "sample_time {0} at beat_time {1} must be greater than the previous "
+                        "warp marker's sample_time {2} (at beat_time {3})".format(
+                            sample_time, beat_time,
+                            prev_marker["sample_time"], prev_marker["beat_time"]))
+                if next_marker is not None and sample_time >= next_marker["sample_time"]:
+                    raise ValueError(
+                        "sample_time {0} at beat_time {1} must be less than the next "
+                        "warp marker's sample_time {2} (at beat_time {3})".format(
+                            sample_time, beat_time,
+                            next_marker["sample_time"], next_marker["beat_time"]))
+            expected_sample_time = self._call_add_warp_marker(clip, beat_time, sample_time)
+            yield
+            after = self._read_warp_markers(clip)
+            added_idx = self._find_warp_marker_index(after, beat_time)
+            if len(after) != len(before) + 1 or added_idx is None:
+                raise RuntimeError(
+                    "Live did not add a warp marker at beat_time {0} on clip '{1}'".format(
+                        beat_time, clip_label))
+            added = after[added_idx]
+            if abs(added["sample_time"] - expected_sample_time) > WARP_SAMPLE_TIME_TOLERANCE:
+                raise RuntimeError(
+                    "Live placed warp marker at beat_time {0} with sample_time {1}, "
+                    "not requested {2}".format(
+                        added["beat_time"], added["sample_time"], expected_sample_time))
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "added": added,
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error adding warp marker: " + str(e))
+            raise
+
+    def _move_warp_marker(self, params):
+        """Move an existing warp marker by beat_time_distance and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            distance = self._require_finite_float_param(params, "beat_time_distance")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            idx = self._find_warp_marker_index(before, beat_time)
+            if idx is None:
+                raise ValueError(
+                    "No warp marker found at beat_time {0} on clip '{1}' "
+                    "(existing beat_times: {2})".format(
+                        beat_time, clip_label, self._format_existing_beats(before)))
+            old_beat = before[idx]["beat_time"]
+            old_sample = before[idx]["sample_time"]
+            target_beat = old_beat + distance
+            if idx > 0:
+                prev_beat = before[idx - 1]["beat_time"]
+                if target_beat <= prev_beat + WARP_MARKER_MIN_GAP:
+                    raise ValueError(
+                        "Cannot move warp marker at beat_time {0} by {1} (to {2}): "
+                        "would cross or reach the previous warp marker at beat_time {3}".format(
+                            old_beat, distance, target_beat, prev_beat))
+            if idx < len(before) - 1:
+                next_beat = before[idx + 1]["beat_time"]
+                if target_beat >= next_beat - WARP_MARKER_MIN_GAP:
+                    raise ValueError(
+                        "Cannot move warp marker at beat_time {0} by {1} (to {2}): "
+                        "would cross or reach the next warp marker at beat_time {3}".format(
+                            old_beat, distance, target_beat, next_beat))
+            if distance != 0.0:
+                clip.move_warp_marker(old_beat, distance)
+                yield
+            after = self._read_warp_markers(clip)
+            if len(after) != len(before):
+                raise RuntimeError(
+                    "Live did not move warp marker from beat_time {0} to {1} on clip '{2}' "
+                    "(marker count changed from {3} to {4})".format(
+                        old_beat, target_beat, clip_label, len(before), len(after)))
+            moved_marker = after[idx]
+            beat_tolerance = (
+                min(WARP_MARKER_TOLERANCE, abs(distance) / 2.0)
+                if distance != 0.0
+                else WARP_MARKER_TOLERANCE
+            )
+            if abs(moved_marker["beat_time"] - target_beat) > beat_tolerance:
+                raise RuntimeError(
+                    "Live did not move warp marker from beat_time {0} to {1} on clip '{2}'".format(
+                        old_beat, target_beat, clip_label))
+            if abs(moved_marker["sample_time"] - old_sample) > WARP_SAMPLE_TIME_TOLERANCE:
+                raise RuntimeError(
+                    "Live moved warp marker from beat_time {0} to {1} on clip '{2}', "
+                    "but sample_time shifted from {3} to {4}".format(
+                        old_beat, moved_marker["beat_time"], clip_label,
+                        old_sample, moved_marker["sample_time"]))
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "moved": {
+                    "from_beat_time": old_beat,
+                    "to_beat_time": moved_marker["beat_time"],
+                    "beat_time_distance": distance,
+                    "sample_time": moved_marker["sample_time"],
+                },
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error moving warp marker: " + str(e))
+            raise
+
+    def _remove_warp_marker(self, params):
+        """Remove an existing warp marker at beat_time and read markers back."""
+        try:
+            track_index = self._require_int_param(params, "track_index")
+            clip_index = self._require_int_param(params, "clip_index")
+            beat_time = self._require_finite_float_param(params, "beat_time")
+            track, clip = self._resolve_warped_audio_clip(track_index, clip_index)
+            clip_label = clip.name or "(unnamed)"
+            before = self._read_warp_markers(clip)
+            idx = self._find_warp_marker_index(before, beat_time)
+            if idx is None:
+                raise ValueError(
+                    "No warp marker found at beat_time {0} on clip '{1}' "
+                    "(existing beat_times: {2})".format(
+                        beat_time, clip_label, self._format_existing_beats(before)))
+            removed = before[idx]
+            clip.remove_warp_marker(removed["beat_time"])
+            yield
+            after = self._read_warp_markers(clip)
+            before_near = sum(
+                1 for marker in before
+                if abs(marker["beat_time"] - removed["beat_time"]) <= WARP_MARKER_TOLERANCE
+            )
+            after_near = sum(
+                1 for marker in after
+                if abs(marker["beat_time"] - removed["beat_time"]) <= WARP_MARKER_TOLERANCE
+            )
+            if len(after) != len(before) - 1 or after_near != before_near - 1:
+                raise RuntimeError(
+                    "Live did not remove warp marker at beat_time {0} on clip '{1}'".format(
+                        removed["beat_time"], clip_label))
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "clip_index": clip_index,
+                "clip_name": clip.name,
+                "removed": removed,
+                "before": before,
+                "after": after,
+            }
+        except Exception as e:
+            self.log_message("Error removing warp marker: " + str(e))
+            raise
+
     def _split_arrangement_clip(self, params):
         """Split an arrangement clip (MIDI or audio) at a song beat.
 
@@ -4538,6 +5089,478 @@ class AbletonMCP(ControlSurface):
         except Exception as e:
             self.log_message("Error setting arrangement clip end: " + str(e))
             raise
+
+    # Comping: copy a region of a take lane onto the main lane.
+    #
+    # Live comps by copying what a take lane plays in a time range onto the
+    # main lane, in place of what the main lane played there. The script API
+    # has no comp call, so this is built like the copy and split handlers.
+    # Each take-lane clip the range touches is copied past the end of the
+    # track, as a new clip from its own file or notes, and narrowed to its
+    # part of the range; each main-lane clip the range touches is backed up
+    # there too. Nothing that already exists has changed yet. Then each
+    # narrowed copy is duplicated into place, where it
+    # cuts out what it lands on: a clip it covers goes, a clip it overlaps
+    # keeps the rest. Main-lane material left where the lane has no clip
+    # inside the range is split off and deleted. The result is read back; if
+    # it is wrong, the backups are put back in their places.
+
+    @staticmethod
+    def _finite_beat(params, name, default=None):
+        value = params.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or \
+                math.isnan(value) or math.isinf(value):
+            raise ValueError("{0} must be a number of beats".format(name))
+        return float(value)
+
+    def _take_lanes_state(self, track):
+        """Everything a comp must leave unchanged on a track's take lanes."""
+        state = []
+        for lane in track.take_lanes:
+            clips = []
+            for clip in lane.arrangement_clips:
+                snap = self._clip_snapshot(clip)
+                snap["start_time"] = clip.start_time
+                clips.append(snap)
+            state.append({"name": lane.name, "clips": clips})
+        return state
+
+    def _comp_request(self, params):
+        """Check a comp request and work out its pieces, changing nothing.
+
+        Each piece is one take-lane clip's part of the range: the song beats
+        it covers and the clip-time window that plays there.
+        """
+        track = self._take_lane_track(params)
+        lanes = list(track.take_lanes)
+        lane_index = params.get("lane_index")
+        if isinstance(lane_index, bool) or not isinstance(lane_index, int) or \
+                not 0 <= lane_index < len(lanes):
+            # Messages number lanes from 1, as the MCP tool's caller does.
+            number = lane_index + 1 if type(lane_index) is int else lane_index
+            raise IndexError("Take lane {0} does not exist: track '{1}' has {2} take "
+                             "lane(s)".format(number, track.name, len(lanes)))
+        song = self._song
+        if self._safe_attr(song, "record_mode", False) and \
+                self._safe_attr(song, "is_playing", False):
+            raise RuntimeError("Live is recording in the Arrangement; stop the recording "
+                               "before comping")
+        start = self._finite_beat(params, "start_time")
+        end = self._finite_beat(params, "end_time")
+        shift = self._finite_beat(params, "shift_beats", 0.0)
+        if start < 0:
+            raise ValueError("start_time {0} is before the start of the song".format(start))
+        if end <= start + CLIP_TIME_TOLERANCE:
+            raise ValueError("The range {0}-{1} is empty or inverted: end_time must be after "
+                             "start_time".format(start, end))
+        self._check_arrangement_range(start + shift, end - start)
+        lane = lanes[lane_index]
+        pieces = []
+        for clip_index, clip in enumerate(lane.arrangement_clips):
+            low, high = max(start, clip.start_time), min(end, clip.end_time)
+            if high - low <= CLIP_TIME_TOLERANCE:
+                continue
+            whole = low <= clip.start_time + CLIP_TIME_TOLERANCE and \
+                high >= clip.end_time - CLIP_TIME_TOLERANCE
+            span = clip.end_time - clip.start_time
+            if clip.looping and not self._plays_once(clip, span):
+                # A copy is a new clip, and the API cannot set a looped clip's length.
+                raise ValueError(
+                    "Take-lane clip '{0}' (beats {1}-{2}) is looped; turn its loop off to "
+                    "comp it".format(clip.name, clip.start_time, clip.end_time))
+            if whole and not clip.looping:
+                window = {"looping": False,
+                          "loop_start": clip.loop_start, "loop_end": clip.loop_end,
+                          "start_marker": clip.start_marker, "end_marker": clip.end_marker}
+            else:
+                units = 1.0 if clip.looping else self._units_per_beat(clip)
+                first = clip.loop_start + (low - clip.start_time) * units
+                last = first + (high - low) * units
+                window = {"looping": False, "loop_start": first, "loop_end": last,
+                          "start_marker": first, "end_marker": last}
+            pieces.append({"clip": clip, "clip_index": clip_index, "start": low, "end": high,
+                           "whole": whole, "window": window,
+                           "source": self._clip_snapshot(clip)})
+        if not pieces:
+            raise ValueError("Take lane {0} ('{1}') has no clip between beats {2} and {3}; "
+                             "nothing to comp".format(lane_index + 1, lane.name, start, end))
+        return track, lane_index, lane, start, end, shift, pieces
+
+    def _stage_take(self, track, clip, at):
+        """An unlooped main-lane copy of take-lane clip *clip*, made at song beat *at*.
+
+        Track.duplicate_clip_to_arrangement cannot be used: given a take-lane clip,
+        Live 12.4 duplicates the main-lane clips in that clip's span instead. So the
+        copy is made like Live's own comp: a new clip from the take's own audio file
+        (or with its notes), given the take's audio settings.
+        """
+        before = list(track.arrangement_clips)
+        if clip.is_audio_clip:
+            track.create_audio_clip(clip.file_path, at)
+        else:
+            track.create_midi_clip(at, max(clip.end_time - clip.start_time,
+                                           clip.loop_end - clip.loop_start))
+        new = [c for c in track.arrangement_clips
+               if abs(c.start_time - at) <= CLIP_TIME_TOLERANCE and
+               not any(c == old for old in before)]
+        if len(new) != 1:
+            raise RuntimeError("Live did not make one copy of take '{0}' at beat {1}".format(
+                clip.name, at))
+        copy = new[0]
+        if copy.looping:
+            copy.looping = False
+        props = ["name", "muted", "color"]
+        if clip.is_audio_clip:
+            props += ["warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine"]
+        for prop in props:
+            if getattr(copy, prop) != getattr(clip, prop):
+                setattr(copy, prop, getattr(clip, prop))
+        if clip.is_midi_clip:
+            notes = self._clip_notes(clip, -MAX_ARRANGEMENT_TIME, 2 * MAX_ARRANGEMENT_TIME)
+            copy.set_notes(tuple((n["pitch"], n["start_time"], n["duration"], n["velocity"],
+                                  n["mute"]) for n in notes))
+        return copy
+
+    @staticmethod
+    def _warp_points(clip):
+        """A warped audio clip's warp markers as (sample time, beat time) pairs."""
+        if not clip.is_audio_clip or not clip.warping:
+            return []
+        points = []
+        for marker in clip.warp_markers:
+            if isinstance(marker, dict):
+                points.append((round(marker["sample_time"], 6), round(marker["beat_time"], 6)))
+            else:
+                points.append((round(marker.sample_time, 6), round(marker.beat_time, 6)))
+        return sorted(points)
+
+    @staticmethod
+    def _window_room(clip, window):
+        """Beats an unlooped copy can span while _apply_windows moves it to *window*.
+
+        Accounts for negative clip starts, the clip's current arrangement span,
+        and Live's fastest tempo when the clip is unwarped audio.
+        """
+        units = MAX_TEMPO_BPM / 60.0 if clip.is_audio_clip and not clip.warping else 1.0
+        max_end = max(clip.loop_end, window["loop_end"], clip.end_marker, window["end_marker"])
+        min_start = min(0.0, clip.loop_start, window["loop_start"],
+                        clip.start_marker, window["start_marker"])
+        return max(clip.end_time - clip.start_time, (max_end - min_start) * units)
+
+    @staticmethod
+    def _plays_once(clip, span):
+        """Whether a looped clip never repeats: it starts at its loop start and its loop
+        covers the whole clip (MIDI and warped audio, whose clip time is in beats).
+
+        Such a clip, like a MIDI clip Live makes looped, plays as an unlooped one would.
+        """
+        if clip.is_audio_clip and not clip.warping:
+            return False
+        return abs(clip.start_marker - clip.loop_start) <= CLIP_TIME_TOLERANCE and \
+            clip.loop_end - clip.loop_start >= span - CLIP_TIME_TOLERANCE
+
+    def _apply_windows(self, targets):
+        """Put each unlooped copy on its window; a step generator, one tick a step.
+
+        A clip made from a recorded file opens on another part of the file (the
+        last pass of a loop recording), so the window is always set. Live checks
+        a new loop or marker value against the old values until the tick ends,
+        and an unlooped clip's start marker follows its loop start. So each step
+        sets the loop range first, then the markers: the ends are widened, then
+        the starts set, then the ends narrowed.
+        """
+        for clip, window in targets:
+            if window["loop_end"] > clip.loop_end:
+                clip.loop_end = window["loop_end"]
+            if window["end_marker"] > clip.end_marker:
+                clip.end_marker = window["end_marker"]
+        yield
+        for clip, window in targets:
+            clip.loop_start = window["loop_start"]
+            clip.start_marker = window["start_marker"]
+        yield
+        for clip, window in targets:
+            clip.loop_end = window["loop_end"]
+            clip.end_marker = window["end_marker"]
+        yield
+
+    def _piece_expectation(self, piece):
+        """What a narrowed copy of a piece must read back as."""
+        expected = dict(piece["window"])
+        keys = ["looping", "loop_start", "loop_end", "start_marker", "end_marker", "name",
+                "is_audio", "muted"]
+        expected.update(name=piece["source"]["name"], is_audio=piece["source"]["is_audio"],
+                        muted=piece["source"]["muted"])
+        if piece["source"]["is_audio"]:
+            for prop in AUDIO_CLIP_PROPERTIES:
+                expected[prop] = piece["source"][prop]
+            keys += list(AUDIO_CLIP_PROPERTIES)
+        if self._length_comparable(piece["source"]):
+            expected["length"] = piece["end"] - piece["start"]
+            keys.append("length")
+        return expected, keys
+
+    def _comp_events(self, piece, song_start):
+        """The notes a MIDI piece plays, as song-time events starting at *song_start*."""
+        clip_from = piece["window"]["loop_start"]
+        clip_to = piece["window"]["loop_end"]
+        return self._segment_note_events(
+            piece["clip"], [(song_start, clip_from, clip_to)],
+            song_start + (clip_to - clip_from))
+
+    @staticmethod
+    def _range_overlaps(clip, low, high):
+        return clip.start_time < high - CLIP_TIME_TOLERANCE and \
+            clip.end_time > low + CLIP_TIME_TOLERANCE
+
+    def _comp_take_lane_region(self, params):
+        """Copy a time range of one take lane onto the main lane (Live's comping).
+
+        A stepped handler (see _run_steps). The take lane is left as it was.
+        The main lane's clips inside the range are replaced and the clips
+        across its edges are trimmed to the parts outside it. Every request
+        is checked before anything changes.
+        """
+        try:
+            track, lane_index, lane, start, end, shift, pieces = self._comp_request(params)
+            low, high = start + shift, end + shift
+            lanes_before = self._take_lanes_state(track)
+            affected = [(clip, self._clip_snapshot(clip), clip.start_time, clip.end_time)
+                        for clip in track.arrangement_clips
+                        if self._range_overlaps(clip, low, high)]
+            untouched = [(clip, self._clip_snapshot(clip), clip.start_time)
+                         for clip in track.arrangement_clips
+                         if not self._range_overlaps(clip, low, high)]
+            for piece in pieces:
+                if piece["clip"].is_midi_clip:
+                    piece["events"] = self._comp_events(piece, piece["start"] + shift)
+
+            # 1. Stage the pieces and the backups past the end of the track.
+            staging = self._staging_time(track, high)
+            staged, backups = [], []
+            initial = list(track.arrangement_clips)
+            try:
+                for piece in pieces:
+                    piece["staged"] = self._stage_take(track, piece["clip"], staging)
+                    staged.append(piece["staged"])
+                    staging += self._window_room(piece["staged"], piece["window"]) + \
+                        STAGING_GAP_BEATS
+                for clip, snap, clip_start, clip_end in affected:
+                    reserved = self._reserved_length(clip)
+                    backup, _ = self._duplicate_arrangement_clip(track, clip, staging, reserved)
+                    backups.append((backup, snap, clip_start, clip_end))
+                    staging += reserved + STAGING_GAP_BEATS
+                known = initial + staged + [b[0] for b in backups]
+                extra = [c for c in track.arrangement_clips
+                         if not any(c == other for other in known)]
+                if extra:
+                    raise RuntimeError("Live made {0} clip(s) it was not asked for".format(
+                        len(extra)))
+                yield
+                yield from self._apply_windows(
+                    [(piece["staged"], piece["window"]) for piece in pieces])
+                wrong = []
+                for piece in pieces:
+                    expected, keys = self._piece_expectation(piece)
+                    wrong += ["copy of '{0}': {1}".format(piece["source"]["name"], w)
+                              for w in self._snapshot_mismatches(
+                                  expected, self._clip_snapshot(piece["staged"]), keys)]
+                    if self._warp_points(piece["staged"]) != self._warp_points(piece["clip"]):
+                        wrong.append("copy of '{0}': its warp markers differ from the "
+                                     "take's".format(piece["source"]["name"]))
+                    if "events" in piece and self._note_events(piece["staged"]) != \
+                            self._comp_events(piece, piece["staged"].start_time):
+                        wrong.append("copy of '{0}': its notes differ from the take's".format(
+                            piece["source"]["name"]))
+                for backup, snap, _, _ in backups:
+                    keys = sorted(key for key in snap
+                                  if key != "length" or self._length_comparable(snap))
+                    wrong += ["backup of '{0}': {1}".format(snap["name"], w)
+                              for w in self._snapshot_mismatches(
+                                  snap, self._clip_snapshot(backup), keys)]
+                if wrong:
+                    raise RuntimeError("Live did not stage the comp as asked: " +
+                                       "; ".join(wrong))
+            except Exception as e:
+                for clip in list(track.arrangement_clips):
+                    if not any(clip == old for old in initial):
+                        self._delete_if_present(track, clip)
+                yield
+                raise RuntimeError("{0}. The main lane was not changed".format(e))
+
+            # 2. Change the main lane; put it back from the backups on any failure.
+            placed = []
+            try:
+                for piece in pieces:
+                    copy, _ = self._duplicate_arrangement_clip(
+                        track, piece["staged"], piece["start"] + shift,
+                        self._reserved_length(piece["staged"]))
+                    placed.append(copy)
+                    piece["placed"] = copy
+                yield
+                for piece in pieces:
+                    track.delete_clip(piece["staged"])
+                yield
+                for clip in list(track.arrangement_clips):
+                    if any(clip == other for other in placed) or \
+                            any(clip == b[0] for b in backups) or \
+                            not self._range_overlaps(clip, low, high):
+                        continue
+                    if clip.start_time < low - CLIP_TIME_TOLERANCE:
+                        _, clip = yield from self._split_steps(track, clip, low)
+                    if clip.end_time > high + CLIP_TIME_TOLERANCE:
+                        clip, _ = yield from self._split_steps(track, clip, high)
+                    track.delete_clip(clip)
+                    yield
+                wrong = self._comp_mismatches(track, pieces, affected, untouched, low, high,
+                                              shift, backups)
+                if self._take_lanes_state(track) != lanes_before:
+                    wrong.append("the take lanes changed")
+                if wrong:
+                    raise RuntimeError("Live's comp differs from what was asked: " +
+                                       "; ".join(wrong))
+            except Exception as e:
+                restored = yield from self._restore_comp(track, backups, untouched)
+                raise RuntimeError("{0}. {1}".format(e, restored))
+            for backup, _, _, _ in backups:
+                track.delete_clip(backup)
+            yield
+
+            replaced, trimmed = [], []
+            for clip, snap, clip_start, clip_end in affected:
+                entry = {"name": snap["name"], "start_time": clip_start, "end_time": clip_end}
+                kept = [{"start_time": clip_start, "end_time": low}] \
+                    if clip_start < low - CLIP_TIME_TOLERANCE else []
+                if clip_end > high + CLIP_TIME_TOLERANCE:
+                    kept.append({"start_time": high, "end_time": clip_end})
+                if kept:
+                    entry["kept"] = kept
+                    trimmed.append(entry)
+                else:
+                    replaced.append(entry)
+            clips = []
+            for piece in pieces:
+                info = self._clip_reply(track, piece["placed"])
+                info["clip_index"] = info.pop("index")
+                info["source"] = {"clip_index": piece["clip_index"],
+                                  "name": piece["source"]["name"],
+                                  "start_time": piece["clip"].start_time,
+                                  "end_time": piece["clip"].end_time,
+                                  "whole_clip": piece["whole"]}
+                clips.append(info)
+            reply = {"track_index": list(self._song.tracks).index(track),
+                     "track": track.name, "lane_index": lane_index, "lane": lane.name,
+                     "start_time": start, "end_time": end, "shift_beats": shift,
+                     "destination_start": low, "destination_end": high,
+                     "clips": clips, "replaced": replaced, "trimmed": trimmed,
+                     "take_lanes_unchanged": True}
+            if len(clips) == 1:
+                reply["clip"] = clips[0]
+            return reply
+        except Exception as e:
+            self.log_message("Error comping take-lane region: " + str(e))
+            raise
+
+    def _comp_mismatches(self, track, pieces, affected, untouched, low, high, shift, backups):
+        """What differs between the main lane after a comp and what the comp promised."""
+        wrong = []
+        placed = [piece["placed"] for piece in pieces]
+        main = [clip for clip in track.arrangement_clips
+                if not any(clip == b[0] for b in backups)]
+        inside = [clip for clip in main if self._range_overlaps(clip, low, high)]
+        strays = [clip for clip in inside if not any(clip == other for other in placed)]
+        if strays:
+            wrong.append("{0} other clip(s) left inside beats {1}-{2}".format(
+                len(strays), low, high))
+        for piece in pieces:
+            copy = piece["placed"]
+            if not any(copy == clip for clip in main):
+                wrong.append("the copy of '{0}' is gone".format(piece["source"]["name"]))
+                continue
+            expected, keys = self._piece_expectation(piece)
+            wrong += ["copy of '{0}': {1}".format(piece["source"]["name"], w)
+                      for w in self._snapshot_mismatches(expected, self._clip_snapshot(copy),
+                                                         keys)]
+            target = piece["start"] + shift
+            if abs(copy.start_time - target) > CLIP_TIME_TOLERANCE:
+                wrong.append("the copy of '{0}' starts at beat {1}, not {2}".format(
+                    piece["source"]["name"], copy.start_time, target))
+            if self._warp_points(copy) != self._warp_points(piece["clip"]):
+                wrong.append("the copy of '{0}' has other warp markers than the take".format(
+                    piece["source"]["name"]))
+            if "events" in piece and self._note_events(copy) != piece["events"]:
+                wrong.append("the copy of '{0}' plays other notes than the take".format(
+                    piece["source"]["name"]))
+        for clip, snap, clip_start in untouched:
+            if not any(clip == other for other in main):
+                wrong.append("clip '{0}' at beat {1} is gone".format(snap["name"], clip_start))
+                continue
+            keys = sorted(snap)
+            mismatches = self._snapshot_mismatches(snap, self._clip_snapshot(clip), keys)
+            if mismatches or abs(clip.start_time - clip_start) > CLIP_TIME_TOLERANCE:
+                wrong.append("clip '{0}' at beat {1} changed: {2}".format(
+                    snap["name"], clip_start, "; ".join(mismatches) or "it moved"))
+        remnants = []
+        for clip, snap, clip_start, clip_end in affected:
+            edges = []
+            if clip_start < low - CLIP_TIME_TOLERANCE:
+                edges.append((clip_start, low, snap["start_marker"]))
+            if clip_end > high + CLIP_TIME_TOLERANCE:
+                marker = None
+                if not snap["looping"]:
+                    units = 1.0 if self._length_comparable(snap) else \
+                        (snap["loop_end"] - snap["loop_start"]) / (clip_end - clip_start)
+                    marker = snap["loop_start"] + (high - clip_start) * units
+                edges.append((high, clip_end, marker))
+            for edge_start, edge_end, marker in edges:
+                match = [c for c in main
+                         if abs(c.start_time - edge_start) <= CLIP_TIME_TOLERANCE and
+                         abs(c.end_time - edge_end) <= CLIP_TIME_TOLERANCE]
+                if len(match) != 1:
+                    wrong.append("clip '{0}' should keep beats {1}-{2}, but {3} clip(s) "
+                                 "are there".format(snap["name"], edge_start, edge_end,
+                                                    len(match)))
+                    continue
+                remnants.append(match[0])
+                kept = self._clip_snapshot(match[0])
+                keys = ["name", "is_audio", "muted", "looping"]
+                if snap["is_audio"]:
+                    keys += list(AUDIO_CLIP_PROPERTIES)
+                expected = dict(snap)
+                if marker is not None:
+                    expected["start_marker"] = marker
+                    keys.append("start_marker")
+                wrong += ["kept part of '{0}': {1}".format(snap["name"], w)
+                          for w in self._snapshot_mismatches(expected, kept, keys)]
+        known = len(placed) + len(untouched) + len(remnants)
+        if len(main) != known:
+            wrong.append("the main lane holds {0} clips where {1} were expected".format(
+                len(main), known))
+        return wrong
+
+    def _restore_comp(self, track, backups, untouched):
+        """Put the main lane back from the backups after a failed comp; a step generator.
+
+        Returns a sentence saying what was done, for the error message.
+        """
+        try:
+            keep = [b[0] for b in backups] + [clip for clip, _, _ in untouched]
+            for clip in list(track.arrangement_clips):
+                if not any(clip == other for other in keep):
+                    track.delete_clip(clip)
+            yield
+            for backup, snap, start, end in backups:
+                yield from self._verified_duplicate(track, backup, snap, start, end - start)
+            for backup, _, _, _ in backups:
+                track.delete_clip(backup)
+            yield
+            return "The main lane was put back as it was"
+        except Exception as e:
+            kept = ", ".join("beat {0}".format(b[0].start_time) for b in backups
+                             if any(b[0] == c for c in track.arrangement_clips))
+            return ("Putting the main lane back failed ({0}); intact backups of the main-lane "
+                    "clips are kept on track '{1}' at {2}".format(e, track.name,
+                                                                 kept or "no position"))
 
     def _set_view(self, view_name):
         """Switch Ableton view."""

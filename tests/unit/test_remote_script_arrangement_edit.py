@@ -826,6 +826,26 @@ class TestDispatch:
         assert response == {"status": "success", "result": {"ok": 1}}
         script._set_arrangement_loop_steps.assert_called_once_with(False, 1.0, 2.0)
 
+    def test_cue_points_run_as_stepped_handlers(self):
+        script = make_script()
+        script.schedule_message = MagicMock(side_effect=lambda _delay, fn: fn())
+        script._create_cue_point = MagicMock(
+            return_value=_one_step({"time": 326.0, "name": "MUTE"}))
+        response = script._process_command({"type": "create_cue_point", "params": {
+            "time": 326.0, "name": "MUTE"}})
+        assert response == {"status": "success", "result": {"time": 326.0, "name": "MUTE"}}
+        script._create_cue_point.assert_called_once_with(326.0, "MUTE")
+        assert [c.args[0] for c in script.schedule_message.call_args_list] == [0, 1]
+
+        script.schedule_message.reset_mock()
+        script._delete_cue_point = MagicMock(
+            return_value=_one_step({"deleted": True, "time": 326.0, "name": "MUTE"}))
+        response = script._process_command({"type": "delete_cue_point", "params": {"time": 326.0}})
+        assert response == {"status": "success",
+                            "result": {"deleted": True, "time": 326.0, "name": "MUTE"}}
+        script._delete_cue_point.assert_called_once_with(326.0)
+        assert [c.args[0] for c in script.schedule_message.call_args_list] == [0, 1]
+
     def test_notes_read_runs_inline(self):
         script = make_script()
         script.schedule_message = MagicMock()
@@ -863,3 +883,353 @@ class TestDispatch:
         with pytest.raises(IndexError):
             script._get_arrangement_clip_notes({"track_index": 0, "clip_index": 0})
         script.log_message.assert_called()
+
+
+# ── #47 cue points with late playhead updates ────────────────────────
+
+
+class LateCue:
+    """A cue point whose rename, like Live's, applies when the tick ends."""
+
+    def __init__(self, name, time, refuse_rename=False):
+        self._applied_name = name
+        self._pending_name = None
+        self.time = float(time)
+        self.refuse_rename = refuse_rename
+        self.renamed_on_tick = False
+
+    @property
+    def name(self):
+        return self._applied_name
+
+    @name.setter
+    def name(self, value):
+        self.renamed_on_tick = True
+        if not self.refuse_rename:
+            self._pending_name = value
+
+    def commit(self):
+        if self._pending_name is not None:
+            self._applied_name = self._pending_name
+            self._pending_name = None
+
+
+class LateCueSong(LateSong):
+    """A Song whose current_song_time and cue toggles apply on the next tick.
+
+    set_or_delete_cue() always acts on the *applied* current_song_time, never
+    on an uncommitted write, so immediate-toggle code reproduces issue #47.
+    """
+
+    def __init__(self, current_song_time=0.0, cue_points=(), playhead_delay=1,
+                 playhead_stuck=False, toggle_mode="normal", stray_time=None,
+                 refuse_rename=False, drop_after_rename=False, inject_cue_on_commit=None,
+                 remove_cue_on_commit=None, grid_beats=None):
+        super().__init__()
+        self._applied["current_song_time"] = float(current_song_time)
+        self._cue_points = list(cue_points)
+        self._pending_cues = None
+        self._next_default_num = len(self._cue_points) + 1
+        self.playhead_delay = playhead_delay
+        self.playhead_stuck = playhead_stuck
+        self._pending_time = None
+        self._ticks_left = 0
+        self.toggle_mode = toggle_mode
+        self.stray_time = stray_time
+        self.refuse_rename = refuse_rename
+        self.drop_after_rename = drop_after_rename
+        self.inject_cue_on_commit = inject_cue_on_commit
+        self.remove_cue_on_commit = remove_cue_on_commit
+        self.grid_beats = grid_beats
+        self.toggle_calls = []
+
+    @property
+    def current_song_time(self):
+        return self._applied["current_song_time"]
+
+    @current_song_time.setter
+    def current_song_time(self, value):
+        self._pending_time = float(value)
+        self._ticks_left = self.playhead_delay
+
+    @property
+    def cue_points(self):
+        return tuple(self._cue_points)
+
+    def set_or_delete_cue(self):
+        at = self._applied["current_song_time"]
+        self.toggle_calls.append(at)
+        if self.toggle_mode == "noop":
+            return
+        if self.toggle_mode == "delete_wrong":
+            # Delete a different cue than the one at `at`.
+            others = [cp for cp in self._cue_points if abs(cp.time - at) >= 0.01]
+            if others:
+                victim = others[0]
+                self._pending_cues = [cp for cp in self._cue_points if cp is not victim]
+            return
+        if self.toggle_mode == "delete_adds_stray":
+            kept = [cp for cp in self._cue_points if abs(cp.time - at) >= 0.01]
+            kept.append(LateCue("Stray", at + 4.0))
+            self._pending_cues = kept
+            return
+
+        for i, cp in enumerate(self._cue_points):
+            if abs(cp.time - at) < 0.01:
+                if self.toggle_mode == "wrong_time_sticky":
+                    return
+                self._pending_cues = self._cue_points[:i] + self._cue_points[i + 1:]
+                return
+        place_at = at
+        if self.toggle_mode in ("wrong_time", "wrong_time_sticky"):
+            place_at = self.stray_time if self.stray_time is not None else at + 5.0
+        elif self.grid_beats:
+            place_at = round(at / self.grid_beats) * self.grid_beats
+        new_cue = LateCue(str(self._next_default_num), place_at, refuse_rename=self.refuse_rename)
+        self._next_default_num += 1
+        self._pending_cues = list(self._cue_points) + [new_cue]
+
+    def commit(self):
+        super().commit()
+        if self._pending_time is not None and not self.playhead_stuck:
+            self._ticks_left -= 1
+            if self._ticks_left <= 0:
+                self._applied["current_song_time"] = self._pending_time
+                self._pending_time = None
+                if self.inject_cue_on_commit is not None:
+                    self._cue_points.append(self.inject_cue_on_commit)
+                    self.inject_cue_on_commit = None
+                if self.remove_cue_on_commit is not None:
+                    self._cue_points = [
+                        cp for cp in self._cue_points
+                        if abs(cp.time - self.remove_cue_on_commit) >= 0.01
+                    ]
+                    self.remove_cue_on_commit = None
+        if self._pending_cues is not None:
+            self._cue_points = self._pending_cues
+            self._pending_cues = None
+        for cp in list(self._cue_points):
+            was_renamed = cp.renamed_on_tick
+            cp.commit()
+            if was_renamed and self.drop_after_rename:
+                self._cue_points.remove(cp)
+
+
+class TestCuePointsLateSong:
+    def _send(self, song, command_type, params):
+        script = make_script(song)
+        script.schedule_message = committing_schedule(song)
+        return script._process_command({"type": command_type, "params": params}), script
+
+    def test_create_waits_for_playhead_and_applies_name(self):
+        song = LateCueSong(current_song_time=323.717,
+                           cue_points=[LateCue("Intro", 0.0), LateCue("Verse", 64.0),
+                                       LateCue("Chorus", 128.0)])
+        response, _ = self._send(song, "create_cue_point",
+                                 {"time": 326.0, "name": "MUTE (bar 82 beat 3)"})
+        assert response == {
+            "status": "success",
+            "result": {"time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+        }
+        assert song.toggle_calls == [326.0]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (64.0, "Verse"), (128.0, "Chorus"), (326.0, "MUTE (bar 82 beat 3)")]
+
+    def test_create_without_name_returns_lives_default_name(self):
+        song = LateCueSong(current_song_time=12.5,
+                           cue_points=[LateCue("1", 0.0), LateCue("2", 16.0), LateCue("3", 32.0)])
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": ""})
+        assert response == {"status": "success", "result": {"time": 326.0, "name": "4"}}
+        assert song.toggle_calls == [326.0]
+
+    def test_create_waits_multiple_ticks_when_live_is_slow(self):
+        song = LateCueSong(current_song_time=10.0, playhead_delay=3)
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "Bridge"})
+        assert response == {"status": "success", "result": {"time": 326.0, "name": "Bridge"}}
+        assert song.toggle_calls == [326.0]
+
+    def test_create_refuses_when_playhead_never_moves(self):
+        song = LateCueSong(current_song_time=323.717, playhead_stuck=True)
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "Playhead did not move" in response["message"]
+        assert "323.717" in response["message"]
+        assert song.toggle_calls == []
+        assert song.cue_points == ()
+
+    def test_create_fails_when_toggle_creates_no_cue(self):
+        song = LateCueSong(current_song_time=0.0, toggle_mode="noop")
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "was not created at requested beat 326.0" in response["message"]
+
+    def test_create_fails_when_cue_lands_at_wrong_beat(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Outro", 400.0)],
+            toggle_mode="wrong_time",
+            stray_time=323.717,
+        )
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "landed at beat 323.717 instead of requested beat 326.0" in response["message"]
+        assert "grid snapping" in response["message"]
+        assert song.toggle_calls == [326.0, 323.717]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (400.0, "Outro")]
+
+    def test_create_fails_when_name_does_not_stick(self):
+        song = LateCueSong(current_song_time=0.0, refuse_rename=True)
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "name did not stick" in response["message"]
+        assert "expected 'MUTE', got '1'" in response["message"]
+
+    def test_create_fails_when_cue_disappears_after_naming(self):
+        song = LateCueSong(current_song_time=0.0, drop_after_rename=True)
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "disappeared after naming" in response["message"]
+
+    def test_create_refuses_negative_time(self):
+        song = LateCueSong()
+        response, _ = self._send(song, "create_cue_point", {"time": -4.0, "name": "Bad"})
+        assert response["status"] == "error"
+        assert "must be >= 0" in response["message"]
+        assert song.toggle_calls == []
+
+    def test_create_refuses_cue_appearing_while_waiting(self):
+        song = LateCueSong(current_song_time=0.0,
+                           inject_cue_on_commit=LateCue("Raced", 326.0))
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "already exists at this position: Raced" in response["message"]
+        assert song.toggle_calls == []
+
+    def test_delete_removes_only_target_even_when_playhead_sits_on_another_cue(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("MUTE (bar 82 beat 3)", 326.0),
+                        LateCue("Outro", 400.0)],
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response == {
+            "status": "success",
+            "result": {"deleted": True, "time": 326.0, "name": "MUTE (bar 82 beat 3)"},
+        }
+        assert song.toggle_calls == [326.0]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (400.0, "Outro")]
+
+    def test_delete_uses_exact_cue_time_within_tolerance(self):
+        song = LateCueSong(current_song_time=0.0, cue_points=[LateCue("Pickup", 326.0)])
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.002})
+        assert response == {
+            "status": "success",
+            "result": {"deleted": True, "time": 326.0, "name": "Pickup"},
+        }
+        assert song.toggle_calls == [326.0]
+        assert song.cue_points == ()
+
+    def test_delete_refuses_when_no_cue_exists_at_time(self):
+        song = LateCueSong(current_song_time=0.0, cue_points=[LateCue("Intro", 0.0)])
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "No cue point at this position" in response["message"]
+        assert song.toggle_calls == []
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [(0.0, "Intro")]
+
+    def test_delete_refuses_negative_time(self):
+        song = LateCueSong(cue_points=[LateCue("Intro", 0.0)])
+        response, _ = self._send(song, "delete_cue_point", {"time": -1.0})
+        assert response["status"] == "error"
+        assert "must be >= 0" in response["message"]
+        assert song.toggle_calls == []
+
+    def test_delete_refuses_when_playhead_never_moves(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            playhead_stuck=True,
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "Playhead did not move" in response["message"]
+        assert song.toggle_calls == []
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [(0.0, "Intro"), (326.0, "Drop")]
+
+    def test_delete_fails_when_toggle_does_not_remove_cue(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            toggle_mode="noop",
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "was not deleted" in response["message"]
+
+    def test_delete_fails_when_wrong_cue_is_deleted(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            toggle_mode="delete_wrong",
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "Deleted wrong cue point 'Intro' at beat 0.0" in response["message"]
+
+    def test_delete_fails_when_stray_cue_appears(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            toggle_mode="delete_adds_stray",
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "Unexpected cue points after deleting 'Drop'" in response["message"]
+
+    def test_cue_snapshots_match_detects_name_mismatch_with_same_length(self):
+        assert AbletonMCP._cue_snapshots_match([(0.0, "A")], [(0.0, "A")]) is True
+        assert AbletonMCP._cue_snapshots_match([(0.0, "A")], [(0.0, "B")]) is False
+        assert AbletonMCP._cue_snapshots_match([(0.0, "A")], [(1.0, "A")]) is False
+        assert AbletonMCP._cue_snapshots_match([(0.0, "A")], []) is False
+
+    def test_create_cleans_up_stray_and_fails_when_grid_snaps(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Outro", 400.0)],
+            grid_beats=4.0,
+        )
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "landed at beat 328.0 instead of requested beat 326.0" in response["message"]
+        assert "grid snapping" in response["message"]
+        assert song.toggle_calls == [326.0, 328.0]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (400.0, "Outro")]
+
+    def test_create_reports_cleanup_failure_when_stray_cue_persists(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0)],
+            toggle_mode="wrong_time_sticky",
+            stray_time=328.0,
+        )
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "landed at beat 328.0 instead of requested beat 326.0" in response["message"]
+        assert "grid snapping" in response["message"]
+        assert "failed to remove the stray cue" in response["message"]
+        assert song.toggle_calls == [326.0, 328.0]
+
+    def test_delete_refuses_when_cue_disappears_while_waiting(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            remove_cue_on_commit=326.0,
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "No cue point at this position (beat 326.0)" in response["message"]
+        assert song.toggle_calls == []
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [(0.0, "Intro")]
