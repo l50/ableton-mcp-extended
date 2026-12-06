@@ -76,11 +76,11 @@ def add_warp_marker(
 ) -> str:
     """Add a warp marker to a warped arrangement audio clip and read markers back.
 
-    When ``sample_time`` is omitted (null), Live places the marker using the
+    When ``sample_time`` is omitted (null), the marker is placed using the
     clip's current beat-to-sample mapping at ``beat_time`` without shifting
     playback timing. Refuses non-audio clips, unwarped clips, out-of-range
-    indices, duplicate beat times, and out-of-order sample times before
-    changing anything.
+    indices, duplicate beat times, and negative or out-of-order sample times
+    before changing anything.
 
     Parameters:
     - track_index: Session track number (1-based).

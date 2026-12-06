@@ -450,7 +450,7 @@ Warp marker tools work on warped arrangement audio clips (1-based `track_index` 
 - `move_warp_marker(track_index, clip_index, beat_time, beat_time_distance)` shifts the marker at `beat_time` by `beat_time_distance` beats via Live's `move_warp_marker`, keeping its `sample_time` pinned to the audio transient.
 - `remove_warp_marker(track_index, clip_index, beat_time)` deletes the marker at `beat_time` via Live's `remove_warp_marker`.
 
-Each mutating tool waits one Live tick, reads the markers back, verifies the change took effect, and returns JSON with `before`, `after`, and the `added`/`moved`/`removed` marker. Non-audio clips, unwarped clips, out-of-range track or clip indices, moves that would cross or reach a neighbouring marker, duplicate beat times, out-of-order `sample_time` values, and missing markers are refused with a clear error before anything changes.
+Each mutating tool waits one Live tick, reads the markers back, verifies the change took effect, and returns JSON with `before`, `after`, and the `added`/`moved`/`removed` marker. Non-audio clips, unwarped clips, out-of-range track or clip indices, moves that would cross or reach a neighbouring marker, duplicate beat times, negative or out-of-order `sample_time` values, and missing markers are refused with a clear error before anything changes.
 
 ---
 
