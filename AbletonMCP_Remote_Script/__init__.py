@@ -46,7 +46,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
-    "set_take_lane_name",
+    "set_take_lane_name", "comp_take_lane_region",
     "load_set_track",
 )
 
@@ -489,6 +489,10 @@ class AbletonMCP(ControlSurface):
                             return
                         elif command_type == "set_take_lane_name":
                             result = self._set_take_lane_name(params)
+                        elif command_type == "comp_take_lane_region":
+                            self._run_steps(self._comp_take_lane_region(params),
+                                            response_queue)
+                            return
                         elif command_type == "set_device_parameter":
                             ti = params.get("track_index", 0)
                             di = params.get("device_index", 0)
@@ -3661,9 +3665,14 @@ class AbletonMCP(ControlSurface):
         return track
 
     def _take_lane_clip_info(self, clip, index):
+        """A take-lane clip's place, window and audio file (null for MIDI)."""
+        audio = clip.is_audio_clip
         return {"clip_index": index, "name": clip.name,
                 "start": clip.start_time, "end": clip.end_time,
-                "file": clip.file_path if clip.is_audio_clip else None}
+                "start_marker": self._safe_attr(clip, "start_marker"),
+                "end_marker": self._safe_attr(clip, "end_marker"),
+                "warping": self._safe_attr(clip, "warping") if audio else None,
+                "file": clip.file_path if audio else None}
 
     def _list_take_lanes(self, params):
         track = self._take_lane_track(params)
@@ -4582,6 +4591,483 @@ class AbletonMCP(ControlSurface):
         except Exception as e:
             self.log_message("Error setting arrangement clip end: " + str(e))
             raise
+
+    # Comping: copy a region of a take lane onto the main lane.
+    #
+    # Live comps by copying what a take lane plays in a time range onto the
+    # main lane, in place of what the main lane played there. The script API
+    # has no comp call, so this is built like the copy and split handlers.
+    # Each take-lane clip the range touches is copied past the end of the
+    # track, as a new clip from its own file or notes, and narrowed to its
+    # part of the range; each main-lane clip the range touches is backed up
+    # there too. Nothing that already exists has changed yet. Then each
+    # narrowed copy is duplicated into place, where it
+    # cuts out what it lands on: a clip it covers goes, a clip it overlaps
+    # keeps the rest. Main-lane material left where the lane has no clip
+    # inside the range is split off and deleted. The result is read back; if
+    # it is wrong, the backups are put back in their places.
+
+    @staticmethod
+    def _finite_beat(params, name, default=None):
+        value = params.get(name, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or \
+                math.isnan(value) or math.isinf(value):
+            raise ValueError("{0} must be a number of beats".format(name))
+        return float(value)
+
+    def _take_lanes_state(self, track):
+        """Everything a comp must leave unchanged on a track's take lanes."""
+        state = []
+        for lane in track.take_lanes:
+            clips = []
+            for clip in lane.arrangement_clips:
+                snap = self._clip_snapshot(clip)
+                snap["start_time"] = clip.start_time
+                clips.append(snap)
+            state.append({"name": lane.name, "clips": clips})
+        return state
+
+    def _comp_request(self, params):
+        """Check a comp request and work out its pieces, changing nothing.
+
+        Each piece is one take-lane clip's part of the range: the song beats
+        it covers and the clip-time window that plays there.
+        """
+        track = self._take_lane_track(params)
+        lanes = list(track.take_lanes)
+        lane_index = params.get("lane_index")
+        if isinstance(lane_index, bool) or not isinstance(lane_index, int) or \
+                not 0 <= lane_index < len(lanes):
+            # Messages number lanes from 1, as the MCP tool's caller does.
+            number = lane_index + 1 if type(lane_index) is int else lane_index
+            raise IndexError("Take lane {0} does not exist: track '{1}' has {2} take "
+                             "lane(s)".format(number, track.name, len(lanes)))
+        song = self._song
+        if self._safe_attr(song, "record_mode", False) and \
+                self._safe_attr(song, "is_playing", False):
+            raise RuntimeError("Live is recording in the Arrangement; stop the recording "
+                               "before comping")
+        start = self._finite_beat(params, "start_time")
+        end = self._finite_beat(params, "end_time")
+        shift = self._finite_beat(params, "shift_beats", 0.0)
+        if start < 0:
+            raise ValueError("start_time {0} is before the start of the song".format(start))
+        if end <= start + CLIP_TIME_TOLERANCE:
+            raise ValueError("The range {0}-{1} is empty or inverted: end_time must be after "
+                             "start_time".format(start, end))
+        self._check_arrangement_range(start + shift, end - start)
+        lane = lanes[lane_index]
+        pieces = []
+        for clip_index, clip in enumerate(lane.arrangement_clips):
+            low, high = max(start, clip.start_time), min(end, clip.end_time)
+            if high - low <= CLIP_TIME_TOLERANCE:
+                continue
+            whole = low <= clip.start_time + CLIP_TIME_TOLERANCE and \
+                high >= clip.end_time - CLIP_TIME_TOLERANCE
+            span = clip.end_time - clip.start_time
+            if clip.looping and not self._plays_once(clip, span):
+                # A copy is a new clip, and the API cannot set a looped clip's length.
+                raise ValueError(
+                    "Take-lane clip '{0}' (beats {1}-{2}) is looped; turn its loop off to "
+                    "comp it".format(clip.name, clip.start_time, clip.end_time))
+            if whole and not clip.looping:
+                window = {"looping": False,
+                          "loop_start": clip.loop_start, "loop_end": clip.loop_end,
+                          "start_marker": clip.start_marker, "end_marker": clip.end_marker}
+            else:
+                units = 1.0 if clip.looping else self._units_per_beat(clip)
+                first = clip.loop_start + (low - clip.start_time) * units
+                last = first + (high - low) * units
+                window = {"looping": False, "loop_start": first, "loop_end": last,
+                          "start_marker": first, "end_marker": last}
+            pieces.append({"clip": clip, "clip_index": clip_index, "start": low, "end": high,
+                           "whole": whole, "window": window,
+                           "source": self._clip_snapshot(clip)})
+        if not pieces:
+            raise ValueError("Take lane {0} ('{1}') has no clip between beats {2} and {3}; "
+                             "nothing to comp".format(lane_index + 1, lane.name, start, end))
+        return track, lane_index, lane, start, end, shift, pieces
+
+    def _stage_take(self, track, clip, at):
+        """An unlooped main-lane copy of take-lane clip *clip*, made at song beat *at*.
+
+        Track.duplicate_clip_to_arrangement cannot be used: given a take-lane clip,
+        Live 12.4 duplicates the main-lane clips in that clip's span instead. So the
+        copy is made like Live's own comp: a new clip from the take's own audio file
+        (or with its notes), given the take's audio settings.
+        """
+        before = list(track.arrangement_clips)
+        if clip.is_audio_clip:
+            track.create_audio_clip(clip.file_path, at)
+        else:
+            track.create_midi_clip(at, max(clip.end_time - clip.start_time,
+                                           clip.loop_end - clip.loop_start))
+        new = [c for c in track.arrangement_clips
+               if abs(c.start_time - at) <= CLIP_TIME_TOLERANCE and
+               not any(c == old for old in before)]
+        if len(new) != 1:
+            raise RuntimeError("Live did not make one copy of take '{0}' at beat {1}".format(
+                clip.name, at))
+        copy = new[0]
+        if copy.looping:
+            copy.looping = False
+        props = ["name", "muted", "color"]
+        if clip.is_audio_clip:
+            props += ["warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine"]
+        for prop in props:
+            if getattr(copy, prop) != getattr(clip, prop):
+                setattr(copy, prop, getattr(clip, prop))
+        if clip.is_midi_clip:
+            notes = self._clip_notes(clip, -MAX_ARRANGEMENT_TIME, 2 * MAX_ARRANGEMENT_TIME)
+            copy.set_notes(tuple((n["pitch"], n["start_time"], n["duration"], n["velocity"],
+                                  n["mute"]) for n in notes))
+        return copy
+
+    @staticmethod
+    def _warp_points(clip):
+        """A warped audio clip's warp markers as (sample time, beat time) pairs."""
+        if not clip.is_audio_clip or not clip.warping:
+            return []
+        points = []
+        for marker in clip.warp_markers:
+            if isinstance(marker, dict):
+                points.append((round(marker["sample_time"], 6), round(marker["beat_time"], 6)))
+            else:
+                points.append((round(marker.sample_time, 6), round(marker.beat_time, 6)))
+        return sorted(points)
+
+    @staticmethod
+    def _window_room(clip, window):
+        """Beats an unlooped copy can span while _apply_windows moves it to *window*.
+
+        It never reaches past the larger of its current and its new loop end; an
+        unwarped clip's seconds are bounded by Live's fastest tempo.
+        """
+        units = MAX_TEMPO_BPM / 60.0 if clip.is_audio_clip and not clip.warping else 1.0
+        return max(clip.loop_end, window["loop_end"], clip.end_marker,
+                   window["end_marker"]) * units
+
+    @staticmethod
+    def _plays_once(clip, span):
+        """Whether a looped clip never repeats: it starts at its loop start and its loop
+        covers the whole clip (MIDI and warped audio, whose clip time is in beats).
+
+        Such a clip, like a MIDI clip Live makes looped, plays as an unlooped one would.
+        """
+        if clip.is_audio_clip and not clip.warping:
+            return False
+        return abs(clip.start_marker - clip.loop_start) <= CLIP_TIME_TOLERANCE and \
+            clip.loop_end - clip.loop_start >= span - CLIP_TIME_TOLERANCE
+
+    def _apply_windows(self, targets):
+        """Put each unlooped copy on its window; a step generator, one tick a step.
+
+        A clip made from a recorded file opens on another part of the file (the
+        last pass of a loop recording), so the window is always set. Live checks
+        a new loop or marker value against the old values until the tick ends,
+        and an unlooped clip's start marker follows its loop start. So each step
+        sets the loop range first, then the markers: the ends are widened, then
+        the starts set, then the ends narrowed.
+        """
+        for clip, window in targets:
+            if window["loop_end"] > clip.loop_end:
+                clip.loop_end = window["loop_end"]
+            if window["end_marker"] > clip.end_marker:
+                clip.end_marker = window["end_marker"]
+        yield
+        for clip, window in targets:
+            clip.loop_start = window["loop_start"]
+            clip.start_marker = window["start_marker"]
+        yield
+        for clip, window in targets:
+            clip.loop_end = window["loop_end"]
+            clip.end_marker = window["end_marker"]
+        yield
+
+    def _piece_expectation(self, piece):
+        """What a narrowed copy of a piece must read back as."""
+        expected = dict(piece["window"])
+        keys = ["looping", "loop_start", "loop_end", "start_marker", "end_marker", "name",
+                "is_audio", "muted"]
+        expected.update(name=piece["source"]["name"], is_audio=piece["source"]["is_audio"],
+                        muted=piece["source"]["muted"])
+        if piece["source"]["is_audio"]:
+            for prop in AUDIO_CLIP_PROPERTIES:
+                expected[prop] = piece["source"][prop]
+            keys += list(AUDIO_CLIP_PROPERTIES)
+        if self._length_comparable(piece["source"]):
+            expected["length"] = piece["end"] - piece["start"]
+            keys.append("length")
+        return expected, keys
+
+    def _comp_events(self, piece, shift):
+        """The notes a MIDI piece plays, as song-time events at its new place."""
+        return sorted((round(event[0] + shift, 6),) + event[1:]
+                      for event in self._note_events(piece["clip"])
+                      if piece["start"] - CLIP_TIME_TOLERANCE <= event[0] <
+                      piece["end"] - CLIP_TIME_TOLERANCE)
+
+    @staticmethod
+    def _range_overlaps(clip, low, high):
+        return clip.start_time < high - CLIP_TIME_TOLERANCE and \
+            clip.end_time > low + CLIP_TIME_TOLERANCE
+
+    def _comp_take_lane_region(self, params):
+        """Copy a time range of one take lane onto the main lane (Live's comping).
+
+        A stepped handler (see _run_steps). The take lane is left as it was.
+        The main lane's clips inside the range are replaced and the clips
+        across its edges are trimmed to the parts outside it. Every request
+        is checked before anything changes.
+        """
+        try:
+            track, lane_index, lane, start, end, shift, pieces = self._comp_request(params)
+            low, high = start + shift, end + shift
+            lanes_before = self._take_lanes_state(track)
+            affected = [(clip, self._clip_snapshot(clip), clip.start_time, clip.end_time)
+                        for clip in track.arrangement_clips
+                        if self._range_overlaps(clip, low, high)]
+            untouched = [(clip, self._clip_snapshot(clip), clip.start_time)
+                         for clip in track.arrangement_clips
+                         if not self._range_overlaps(clip, low, high)]
+            for piece in pieces:
+                if piece["clip"].is_midi_clip:
+                    piece["events"] = self._comp_events(piece, shift)
+
+            # 1. Stage the pieces and the backups past the end of the track.
+            staging = self._staging_time(track, high)
+            staged, backups = [], []
+            known = list(track.arrangement_clips)
+            try:
+                for piece in pieces:
+                    piece["staged"] = self._stage_take(track, piece["clip"], staging)
+                    staged.append(piece["staged"])
+                    staging += self._window_room(piece["staged"], piece["window"]) + \
+                        STAGING_GAP_BEATS
+                for clip, snap, clip_start, clip_end in affected:
+                    reserved = self._reserved_length(clip)
+                    backup, _ = self._duplicate_arrangement_clip(track, clip, staging, reserved)
+                    backups.append((backup, snap, clip_start, clip_end))
+                    staging += reserved + STAGING_GAP_BEATS
+                known += staged + [b[0] for b in backups]
+                extra = [c for c in track.arrangement_clips
+                         if not any(c == other for other in known)]
+                if extra:
+                    staged += extra
+                    raise RuntimeError("Live made {0} clip(s) it was not asked for".format(
+                        len(extra)))
+                yield
+                yield from self._apply_windows(
+                    [(piece["staged"], piece["window"]) for piece in pieces])
+                wrong = []
+                for piece in pieces:
+                    expected, keys = self._piece_expectation(piece)
+                    wrong += ["copy of '{0}': {1}".format(piece["source"]["name"], w)
+                              for w in self._snapshot_mismatches(
+                                  expected, self._clip_snapshot(piece["staged"]), keys)]
+                    if self._warp_points(piece["staged"]) != self._warp_points(piece["clip"]):
+                        wrong.append("copy of '{0}': its warp markers differ from the "
+                                     "take's".format(piece["source"]["name"]))
+                    if "events" in piece and self._note_events(piece["staged"]) != [
+                            (round(e[0] - shift - piece["start"] + piece["staged"].start_time,
+                                   6),) + e[1:] for e in piece["events"]]:
+                        wrong.append("copy of '{0}': its notes differ from the take's".format(
+                            piece["source"]["name"]))
+                for backup, snap, _, _ in backups:
+                    keys = sorted(key for key in snap
+                                  if key != "length" or self._length_comparable(snap))
+                    wrong += ["backup of '{0}': {1}".format(snap["name"], w)
+                              for w in self._snapshot_mismatches(
+                                  snap, self._clip_snapshot(backup), keys)]
+                if wrong:
+                    raise RuntimeError("Live did not stage the comp as asked: " +
+                                       "; ".join(wrong))
+            except Exception as e:
+                for clip in staged + [b[0] for b in backups]:
+                    self._delete_if_present(track, clip)
+                yield
+                raise RuntimeError("{0}. The main lane was not changed".format(e))
+
+            # 2. Change the main lane; put it back from the backups on any failure.
+            placed = []
+            try:
+                for piece in pieces:
+                    copy, _ = self._duplicate_arrangement_clip(
+                        track, piece["staged"], piece["start"] + shift,
+                        self._reserved_length(piece["staged"]))
+                    placed.append(copy)
+                    piece["placed"] = copy
+                yield
+                for piece in pieces:
+                    track.delete_clip(piece["staged"])
+                staged = []
+                yield
+                for clip in list(track.arrangement_clips):
+                    if any(clip == other for other in placed) or \
+                            any(clip == b[0] for b in backups) or \
+                            not self._range_overlaps(clip, low, high):
+                        continue
+                    if clip.start_time < low - CLIP_TIME_TOLERANCE:
+                        _, clip = yield from self._split_steps(track, clip, low)
+                    if clip.end_time > high + CLIP_TIME_TOLERANCE:
+                        clip, _ = yield from self._split_steps(track, clip, high)
+                    track.delete_clip(clip)
+                    yield
+                wrong = self._comp_mismatches(track, pieces, affected, untouched, low, high,
+                                              shift, backups)
+                if self._take_lanes_state(track) != lanes_before:
+                    wrong.append("the take lanes changed")
+                if wrong:
+                    raise RuntimeError("Live's comp differs from what was asked: " +
+                                       "; ".join(wrong))
+            except Exception as e:
+                restored = yield from self._restore_comp(track, staged, placed, backups,
+                                                         low, high)
+                raise RuntimeError("{0}. {1}".format(e, restored))
+            for backup, _, _, _ in backups:
+                track.delete_clip(backup)
+            yield
+
+            replaced, trimmed = [], []
+            for clip, snap, clip_start, clip_end in affected:
+                entry = {"name": snap["name"], "start_time": clip_start, "end_time": clip_end}
+                kept = [{"start_time": clip_start, "end_time": low}] \
+                    if clip_start < low - CLIP_TIME_TOLERANCE else []
+                if clip_end > high + CLIP_TIME_TOLERANCE:
+                    kept.append({"start_time": high, "end_time": clip_end})
+                if kept:
+                    entry["kept"] = kept
+                    trimmed.append(entry)
+                else:
+                    replaced.append(entry)
+            clips = []
+            for piece in pieces:
+                info = self._clip_reply(track, piece["placed"])
+                info["clip_index"] = info.pop("index")
+                info["source"] = {"clip_index": piece["clip_index"],
+                                  "name": piece["source"]["name"],
+                                  "start_time": piece["clip"].start_time,
+                                  "end_time": piece["clip"].end_time,
+                                  "whole_clip": piece["whole"]}
+                clips.append(info)
+            reply = {"track_index": list(self._song.tracks).index(track),
+                     "track": track.name, "lane_index": lane_index, "lane": lane.name,
+                     "start_time": start, "end_time": end, "shift_beats": shift,
+                     "destination_start": low, "destination_end": high,
+                     "clips": clips, "replaced": replaced, "trimmed": trimmed,
+                     "take_lanes_unchanged": True}
+            if len(clips) == 1:
+                reply["clip"] = clips[0]
+            return reply
+        except Exception as e:
+            self.log_message("Error comping take-lane region: " + str(e))
+            raise
+
+    def _comp_mismatches(self, track, pieces, affected, untouched, low, high, shift, backups):
+        """What differs between the main lane after a comp and what the comp promised."""
+        wrong = []
+        placed = [piece["placed"] for piece in pieces]
+        main = [clip for clip in track.arrangement_clips
+                if not any(clip == b[0] for b in backups)]
+        inside = [clip for clip in main if self._range_overlaps(clip, low, high)]
+        strays = [clip for clip in inside if not any(clip == other for other in placed)]
+        if strays:
+            wrong.append("{0} other clip(s) left inside beats {1}-{2}".format(
+                len(strays), low, high))
+        for piece in pieces:
+            copy = piece["placed"]
+            if not any(copy == clip for clip in main):
+                wrong.append("the copy of '{0}' is gone".format(piece["source"]["name"]))
+                continue
+            expected, keys = self._piece_expectation(piece)
+            wrong += ["copy of '{0}': {1}".format(piece["source"]["name"], w)
+                      for w in self._snapshot_mismatches(expected, self._clip_snapshot(copy),
+                                                         keys)]
+            target = piece["start"] + shift
+            if abs(copy.start_time - target) > CLIP_TIME_TOLERANCE:
+                wrong.append("the copy of '{0}' starts at beat {1}, not {2}".format(
+                    piece["source"]["name"], copy.start_time, target))
+            if self._warp_points(copy) != self._warp_points(piece["clip"]):
+                wrong.append("the copy of '{0}' has other warp markers than the take".format(
+                    piece["source"]["name"]))
+            if "events" in piece and self._note_events(copy) != piece["events"]:
+                wrong.append("the copy of '{0}' plays other notes than the take".format(
+                    piece["source"]["name"]))
+        for clip, snap, clip_start in untouched:
+            if not any(clip == other for other in main):
+                wrong.append("clip '{0}' at beat {1} is gone".format(snap["name"], clip_start))
+                continue
+            keys = sorted(snap)
+            mismatches = self._snapshot_mismatches(snap, self._clip_snapshot(clip), keys)
+            if mismatches or abs(clip.start_time - clip_start) > CLIP_TIME_TOLERANCE:
+                wrong.append("clip '{0}' at beat {1} changed: {2}".format(
+                    snap["name"], clip_start, "; ".join(mismatches) or "it moved"))
+        remnants = []
+        for clip, snap, clip_start, clip_end in affected:
+            edges = []
+            if clip_start < low - CLIP_TIME_TOLERANCE:
+                edges.append((clip_start, low, snap["start_marker"]))
+            if clip_end > high + CLIP_TIME_TOLERANCE:
+                marker = None
+                if not snap["looping"]:
+                    units = 1.0 if self._length_comparable(snap) else \
+                        (snap["loop_end"] - snap["loop_start"]) / (clip_end - clip_start)
+                    marker = snap["loop_start"] + (high - clip_start) * units
+                edges.append((high, clip_end, marker))
+            for edge_start, edge_end, marker in edges:
+                match = [c for c in main
+                         if abs(c.start_time - edge_start) <= CLIP_TIME_TOLERANCE and
+                         abs(c.end_time - edge_end) <= CLIP_TIME_TOLERANCE]
+                if len(match) != 1:
+                    wrong.append("clip '{0}' should keep beats {1}-{2}, but {3} clip(s) "
+                                 "are there".format(snap["name"], edge_start, edge_end,
+                                                    len(match)))
+                    continue
+                remnants.append(match[0])
+                kept = self._clip_snapshot(match[0])
+                keys = ["name", "is_audio", "muted", "looping"]
+                if snap["is_audio"]:
+                    keys += list(AUDIO_CLIP_PROPERTIES)
+                expected = dict(snap)
+                if marker is not None:
+                    expected["start_marker"] = marker
+                    keys.append("start_marker")
+                wrong += ["kept part of '{0}': {1}".format(snap["name"], w)
+                          for w in self._snapshot_mismatches(expected, kept, keys)]
+        known = len(placed) + len(untouched) + len(remnants)
+        if len(main) != known:
+            wrong.append("the main lane holds {0} clips where {1} were expected".format(
+                len(main), known))
+        return wrong
+
+    def _restore_comp(self, track, staged, placed, backups, low, high):
+        """Put the main lane back from the backups after a failed comp; a step generator.
+
+        Returns a sentence saying what was done, for the error message.
+        """
+        try:
+            spans = [(low, high)] + [(start, end) for _, _, start, end in backups]
+            keep = [b[0] for b in backups]
+            for clip in staged:
+                self._delete_if_present(track, clip)
+            for clip in list(track.arrangement_clips):
+                if any(clip == other for other in keep):
+                    continue
+                if any(self._range_overlaps(clip, a, b) for a, b in spans):
+                    track.delete_clip(clip)
+            yield
+            for backup, snap, start, end in backups:
+                yield from self._verified_duplicate(track, backup, snap, start, end - start)
+            for backup, _, _, _ in backups:
+                track.delete_clip(backup)
+            yield
+            return "The main lane was put back as it was"
+        except Exception as e:
+            kept = ", ".join("beat {0}".format(b[0].start_time) for b in backups
+                             if any(b[0] == c for c in track.arrangement_clips))
+            return ("Putting the main lane back failed ({0}); intact backups of the main-lane "
+                    "clips are kept on track '{1}' at {2}".format(e, track.name,
+                                                                 kept or "no position"))
 
     def _set_view(self, view_name):
         """Switch Ableton view."""

@@ -62,6 +62,7 @@ _TOOL_ARGS = {
     "set_track_monitoring": {"track_index": 1, "state": "in"},
     "get_track_routing_options": {"track_index": 1},
     "set_tracks_state": {"changes": [{"track_index": 1, "mute": True}]},
+    "comp_take_lane_region": {"end_time": 2.0},
     # Values at beats: Remote Script reads only (the UI is used only for breakpoints).
     "get_track_automation": {"track": 1, "parameter": "volume", "beats": [1.0]},
     # The recorded reply has no arrangement clips, which stops the export

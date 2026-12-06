@@ -25,8 +25,11 @@ class Clip:
         self.start_time = start
         self.end_time = end
         self.is_audio_clip = audio
+        self.start_marker = 0.
+        self.end_marker = end - start
         if audio:
             self.file_path = '/Samples/' + name + '.wav'
+            self.warping = True
 
 
 class Lane:
@@ -64,8 +67,10 @@ def test_list_metadata(script):
     lanes = reply['result']['take_lanes']
     assert [lane['name'] for lane in lanes] == ['Keep', 'Edit', 'Empty']
     assert lanes[1] == {'lane_index': 1, 'name': 'Edit', 'clips': [
-        {'clip_index': 0, 'name': 'Remove', 'start': 0., 'end': 4., 'file': '/Samples/Remove.wav'},
-        {'clip_index': 1, 'name': 'Stay', 'start': 8., 'end': 12., 'file': '/Samples/Stay.wav'}]}
+        {'clip_index': 0, 'name': 'Remove', 'start': 0., 'end': 4., 'start_marker': 0.,
+         'end_marker': 4., 'warping': True, 'file': '/Samples/Remove.wav'},
+        {'clip_index': 1, 'name': 'Stay', 'start': 8., 'end': 12., 'start_marker': 0.,
+         'end_marker': 4., 'warping': True, 'file': '/Samples/Stay.wav'}]}
     assert lanes[2]['clips'] == []
     script.schedule_message.assert_not_called()
 
@@ -73,7 +78,8 @@ def test_list_metadata(script):
 def test_list_metadata_midi_and_no_lanes(script):
     track = script._song.tracks[0]
     track.take_lanes[0].arrangement_clips = [Clip('MIDI', audio=False)]
-    assert command(script, 'get_take_lanes')['result']['take_lanes'][0]['clips'][0]['file'] is None
+    clip = command(script, 'get_take_lanes')['result']['take_lanes'][0]['clips'][0]
+    assert (clip['file'], clip['warping'], clip['end_marker']) == (None, None, 4.)
     track.take_lanes = []
     assert command(script, 'get_take_lanes')['result']['take_lanes'] == []
 
