@@ -181,17 +181,26 @@ class _FakeSong:
     """Models Ableton Live's LOM back_to_arranger semantics.
 
     Setting song.back_to_arranger = False stops Session playback and clears
-    back_to_arranger on every track. Setting track.back_to_arranger = False
-    returns only that track and updates song.back_to_arranger to whether any
-    track remains overridden.
+    back_to_arranger on every track (including return and master tracks).
+    Setting track.back_to_arranger = False returns only that track and updates
+    song.back_to_arranger to whether any track, return track, or master track
+    remains overridden.
     """
 
-    def __init__(self, tracks=(), *, back_to_arranger=False, reject_clear=False):
+    def __init__(
+        self,
+        tracks=(),
+        *,
+        return_tracks=(),
+        master_track=None,
+        back_to_arranger=False,
+        reject_clear=False,
+    ):
         self.tracks = list(tracks)
-        for track in self.tracks:
+        self.return_tracks = list(return_tracks)
+        self.master_track = master_track if master_track is not None else _FakeTrack("Master")
+        for track in (*self.tracks, *self.return_tracks, self.master_track):
             track._song = self
-        self.return_tracks = []
-        self.master_track = _FakeTrack("Master")
         self.is_playing = False
         self.tempo = 120.0
         self.signature_numerator = 4
@@ -207,8 +216,9 @@ class _FakeSong:
         self.bta_writes = []
 
     def _sync_back_to_arranger(self):
+        all_tracks = (*self.tracks, *self.return_tracks, self.master_track)
         any_overridden = any(
-            t._back_to_arranger or t.playing_slot_index >= 0 for t in self.tracks
+            t._back_to_arranger or t.playing_slot_index >= 0 for t in all_tracks
         )
         if self.reject_clear and not any_overridden:
             return
@@ -225,7 +235,7 @@ class _FakeSong:
             return
         self._back_to_arranger = bool(value)
         if not value:
-            for track in self.tracks:
+            for track in (*self.tracks, *self.return_tracks, self.master_track):
                 track._clear_session_playback()
                 track._back_to_arranger = False
 
@@ -890,18 +900,60 @@ class TestBackToArrangementTool:
             {"track_index": 2, "name": "Bass"},
         ]
 
-    def test_reports_ok_false_when_no_tracks_overridden_but_song_bta_stays_true(self):
+    def test_targeted_call_reports_ok_true_when_return_track_keeps_song_bta_true(self):
         guitar = _FakeTrack(
             "Guitar",
             session_clips=[_FakeSessionClip("Loop", is_playing=True)],
             back_to_arranger=True,
         )
-        song = _FakeSong([guitar], back_to_arranger=True, reject_clear=True)
+        reverb_return = _FakeTrack("Reverb", back_to_arranger=True)
+        song = _FakeSong(
+            [guitar],
+            return_tracks=[reverb_return],
+            back_to_arranger=True,
+        )
         script = _make_script(song)
         bridge = _RemoteScriptBridge(script)
 
         with patch.object(connection, "get_ableton_connection", return_value=bridge):
-            reply = json.loads(tools.arrangement.back_to_arrangement(CTX, track_indices=[1]))
+            targeted_reply = json.loads(
+                tools.arrangement.back_to_arrangement(CTX, track_indices=[1])
+            )
+            global_reply = json.loads(tools.arrangement.back_to_arrangement(CTX))
+
+        assert targeted_reply == {
+            "ok": True,
+            "back_to_arranger": True,
+            "stopped_tracks": [{"track_index": 1, "name": "Guitar"}],
+            "overridden_tracks": [],
+        }
+        assert guitar.bta_writes == [False]
+        assert guitar.back_to_arranger is False
+        assert global_reply == {
+            "ok": True,
+            "back_to_arranger": False,
+            "stopped_tracks": [],
+            "overridden_tracks": [],
+        }
+        assert reverb_return.back_to_arranger is False
+        assert song.bta_writes == [False]
+
+    def test_global_call_reports_ok_false_when_no_session_tracks_overridden_but_song_bta_stays_true(
+        self,
+    ):
+        guitar = _FakeTrack("Guitar", back_to_arranger=False)
+        master = _FakeTrack("Master", back_to_arranger=True)
+        song = _FakeSong(
+            [guitar],
+            master_track=master,
+            back_to_arranger=True,
+            reject_clear=True,
+        )
+        script = _make_script(song)
+        bridge = _RemoteScriptBridge(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            reply = json.loads(tools.arrangement.back_to_arrangement(CTX))
 
         assert reply["ok"] is False
         assert reply["back_to_arranger"] is True

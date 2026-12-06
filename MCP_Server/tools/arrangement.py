@@ -182,8 +182,8 @@ def back_to_arrangement(
     button). When ``track_indices`` is provided, stops playing or triggered
     Session clips and sets ``track.back_to_arranger = False`` only on those
     tracks so unselected tracks keep playing in Session View (Live keeps
-    ``song.back_to_arranger`` true while any other track remains overridden and
-    clears it once none remain; requires Live 12+ per-track
+    ``song.back_to_arranger`` true while any other track, return track, or
+    master/tempo automation remains overridden; requires Live 12+ per-track
     ``back_to_arranger`` and refuses before changing anything on older Live
     versions). Reads the state back after Live commits it.
 
@@ -192,9 +192,11 @@ def back_to_arrangement(
       to the Arrangement. Omit (null) to return all tracks.
 
     Returns JSON: ``{ok, back_to_arranger, stopped_tracks, overridden_tracks}``,
-    with 1-based ``track_index`` entries. ``ok`` is true when none of the
-    targeted tracks remain overridden (and ``back_to_arranger`` is false when
-    no tracks remain overridden).
+    with 1-based ``track_index`` entries. When ``track_indices`` is omitted,
+    ``ok`` is true when no tracks remain overridden and ``back_to_arranger`` is
+    false; when ``track_indices`` is provided, ``ok`` is true when none of the
+    targeted tracks remain overridden (``back_to_arranger`` is still reported as
+    read back).
     """
     zero_based = validate_track_indices(
         track_indices,
@@ -210,12 +212,10 @@ def back_to_arrangement(
     overridden_tracks = _format_track_refs(result.get("overridden_tracks"))
 
     if zero_based is None:
-        target_overridden = bool(overridden_tracks)
+        ok = not overridden_tracks and not back_to_arranger
     else:
         requested = {zi + 1 for zi in zero_based}
-        target_overridden = any(t.get("track_index") in requested for t in overridden_tracks)
-
-    ok = not target_overridden and (bool(overridden_tracks) or not back_to_arranger)
+        ok = not any(t.get("track_index") in requested for t in overridden_tracks)
     payload = {
         "ok": ok,
         "back_to_arranger": back_to_arranger,
