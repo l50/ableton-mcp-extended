@@ -70,15 +70,11 @@ AUTOMATION_MAX_FORMAT_VALUES = 512
 METER_MIN_DURATION_MS = 1
 METER_MAX_DURATION_MS = 5000
 METER_MAX_SAMPLES = 1000
-# Cue point matching tolerance (beats), playhead/verification tolerance,
-# maximum main-thread ticks to wait for Live to apply current_song_time,
-# and Arranger horizontal zoom steps used if Live's Adaptive Grid snaps a cue.
+# Cue point matching tolerance (beats), playhead/verification tolerance, and
+# maximum main-thread ticks to wait for Live to apply current_song_time.
 CUE_TIME_TOLERANCE = 0.01
 CUE_PLAYHEAD_TOLERANCE = 1e-3
 CUE_SETTLE_MAX_TICKS = 15
-ARRANGER_ZOOM_OUT = 2
-ARRANGER_ZOOM_IN = 3
-CUE_GRID_ZOOM_STEPS = 15
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -3358,30 +3354,26 @@ class AbletonMCP(ControlSurface):
                 return False
         return True
 
-    def _arranger_zoom_view(self):
-        """Return Application.View if zoom_view is available, else None."""
-        app_fn = getattr(self, "application", None)
-        if not callable(app_fn):
-            return None
-        app = app_fn()
-        view = getattr(app, "view", None)
-        if view is None or not callable(getattr(view, "zoom_view", None)):
-            return None
-        return view
-
     def _stray_cue_times(self, before_times):
         """Cue times present now that were not present in before_times."""
         after_times = sorted(cp.time for cp in tuple(self._song.cue_points))
         return [
             t for t in after_times
-            if not any(abs(t - old) < CUE_TIME_TOLERANCE for old in before_times)
+            if not any(abs(t - old) <= CUE_PLAYHEAD_TOLERANCE for old in before_times)
         ]
 
-    def _remove_stray_cue(self, stray_time):
-        """Remove a cue accidentally placed at stray_time by grid snapping."""
+    def _remove_stray_cue(self, stray_time, expected_cues):
+        """Remove a stray cue at stray_time and verify cue_points matches expected_cues."""
         yield from self._set_song_time_and_wait(stray_time)
-        self._song.set_or_delete_cue()
-        yield
+        still_present = self._find_cue_at(stray_time)
+        if still_present is not None and abs(still_present.time - stray_time) <= CUE_PLAYHEAD_TOLERANCE:
+            self._song.set_or_delete_cue()
+            yield
+        after_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+        if not self._cue_snapshots_match(expected_cues, after_cues):
+            raise RuntimeError(
+                "stray cue at beat {0} could not be cleanly removed".format(stray_time)
+            )
 
     def _set_song_time_and_wait(self, target_time):
         """Move current_song_time to target_time and yield until Live applies it.
@@ -3407,11 +3399,11 @@ class AbletonMCP(ControlSurface):
 
         A stepped handler (see _run_steps). Moves current_song_time, waits for
         Live to apply it on a later tick, toggles the cue point, and re-reads
-        cue_points to confirm the cue landed at the requested beat. If Live's
-        Arrangement Adaptive Grid snapped the cue to a coarser beat, removes
-        the stray cue, temporarily zooms the Arranger in horizontally to refine
-        the grid, retries, and restores zoom/view. Applies and verifies any
-        requested name, returning the actual time and name.
+        cue_points to confirm the cue landed at the requested beat. If Live
+        placed the cue at a different beat (for example due to grid snapping),
+        removes that stray cue, verifies removal without touching other cues,
+        and raises RuntimeError. Applies and verifies any requested name,
+        returning the actual time and name.
         """
         try:
             target_time = float(time)
@@ -3421,48 +3413,43 @@ class AbletonMCP(ControlSurface):
             if existing is not None:
                 raise ValueError("Cue point already exists at this position: " + existing.name)
 
-            before_times = sorted(cp.time for cp in tuple(self._song.cue_points))
             yield from self._set_song_time_and_wait(target_time)
 
             existing = self._find_cue_at(target_time)
             if existing is not None:
                 raise ValueError("Cue point already exists at this position: " + existing.name)
 
+            before_cues = sorted((cp.time, cp.name) for cp in tuple(self._song.cue_points))
+            before_times = [t for t, _ in before_cues]
+
             self._song.set_or_delete_cue()
             yield
 
             created = self._find_cue_at(target_time)
-            stray = []
             if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
                 stray = self._stray_cue_times(before_times)
-                view = self._arranger_zoom_view() if stray else None
-                if stray and view is not None:
-                    yield from self._remove_stray_cue(stray[0])
-                    was_arranger = bool(view.is_view_visible("Arranger"))
-                    if not was_arranger:
-                        view.show_view("Arranger")
-                    for _ in range(CUE_GRID_ZOOM_STEPS):
-                        view.zoom_view(ARRANGER_ZOOM_IN, "Arranger", False)
+                if len(stray) == 1:
+                    stray_time = stray[0]
                     try:
-                        yield from self._set_song_time_and_wait(target_time)
-                        self._song.set_or_delete_cue()
-                        yield
-                        created = self._find_cue_at(target_time)
-                        if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
-                            stray = self._stray_cue_times(before_times)
-                            if stray:
-                                yield from self._remove_stray_cue(stray[0])
-                    finally:
-                        for _ in range(CUE_GRID_ZOOM_STEPS):
-                            view.zoom_view(ARRANGER_ZOOM_OUT, "Arranger", False)
-                        if not was_arranger:
-                            view.show_view("Session")
-
-            if created is None or abs(created.time - target_time) > CUE_PLAYHEAD_TOLERANCE:
+                        yield from self._remove_stray_cue(stray_time, before_cues)
+                    except Exception as cleanup_err:
+                        raise RuntimeError(
+                            "Cue point landed at beat {0} instead of requested beat {1} "
+                            "(Live's grid snapping can cause this), and failed to remove the stray cue: {2}".format(
+                                stray_time, target_time, cleanup_err
+                            )
+                        )
+                    raise RuntimeError(
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); removed the stray cue at beat {0}".format(
+                            stray_time, target_time
+                        )
+                    )
                 if stray:
                     raise RuntimeError(
-                        "Cue point landed at beat {0} instead of requested beat {1}".format(
-                            stray[0], target_time
+                        "Cue point landed at beat {0} instead of requested beat {1} "
+                        "(Live's grid snapping can cause this); left unexpected cues untouched: {2}".format(
+                            stray[0], target_time, stray
                         )
                     )
                 raise RuntimeError(
@@ -3502,22 +3489,27 @@ class AbletonMCP(ControlSurface):
             if requested_time < 0:
                 raise ValueError("Cue point time must be >= 0, got {0}".format(requested_time))
 
-            before_cues = list(self._song.cue_points)
+            target = self._find_cue_at(requested_time)
+            if target is None:
+                raise ValueError("No cue point at this position (beat {0})".format(requested_time))
+            target_time = target.time
+
+            yield from self._set_song_time_and_wait(target_time)
+
+            settled_cues = list(self._song.cue_points)
             matches = [
-                (i, cp) for i, cp in enumerate(before_cues)
-                if abs(cp.time - requested_time) < CUE_TIME_TOLERANCE
+                (i, cp) for i, cp in enumerate(settled_cues)
+                if abs(cp.time - target_time) <= CUE_PLAYHEAD_TOLERANCE
             ]
             if not matches:
-                raise ValueError("No cue point at this position (beat {0})".format(requested_time))
+                raise ValueError("No cue point at this position (beat {0})".format(target_time))
 
-            target_idx, target = min(matches, key=lambda item: abs(item[1].time - requested_time))
+            target_idx, target = min(matches, key=lambda item: abs(item[1].time - target_time))
             target_time = target.time
             target_name = target.name
             expected_remaining = sorted(
-                (cp.time, cp.name) for i, cp in enumerate(before_cues) if i != target_idx
+                (cp.time, cp.name) for i, cp in enumerate(settled_cues) if i != target_idx
             )
-
-            yield from self._set_song_time_and_wait(target_time)
 
             self._song.set_or_delete_cue()
             yield

@@ -924,7 +924,7 @@ class LateCueSong(LateSong):
     def __init__(self, current_song_time=0.0, cue_points=(), playhead_delay=1,
                  playhead_stuck=False, toggle_mode="normal", stray_time=None,
                  refuse_rename=False, drop_after_rename=False, inject_cue_on_commit=None,
-                 grid_beats=None):
+                 remove_cue_on_commit=None, grid_beats=None):
         super().__init__()
         self._applied["current_song_time"] = float(current_song_time)
         self._cue_points = list(cue_points)
@@ -939,6 +939,7 @@ class LateCueSong(LateSong):
         self.refuse_rename = refuse_rename
         self.drop_after_rename = drop_after_rename
         self.inject_cue_on_commit = inject_cue_on_commit
+        self.remove_cue_on_commit = remove_cue_on_commit
         self.grid_beats = grid_beats
         self.toggle_calls = []
 
@@ -960,12 +961,6 @@ class LateCueSong(LateSong):
         self.toggle_calls.append(at)
         if self.toggle_mode == "noop":
             return
-        if self.toggle_mode == "wrong_time":
-            wrong = self.stray_time if self.stray_time is not None else at + 5.0
-            new_cue = LateCue(str(self._next_default_num), wrong, refuse_rename=self.refuse_rename)
-            self._next_default_num += 1
-            self._pending_cues = list(self._cue_points) + [new_cue]
-            return
         if self.toggle_mode == "delete_wrong":
             # Delete a different cue than the one at `at`.
             others = [cp for cp in self._cue_points if abs(cp.time - at) >= 0.01]
@@ -981,10 +976,14 @@ class LateCueSong(LateSong):
 
         for i, cp in enumerate(self._cue_points):
             if abs(cp.time - at) < 0.01:
+                if self.toggle_mode == "wrong_time_sticky":
+                    return
                 self._pending_cues = self._cue_points[:i] + self._cue_points[i + 1:]
                 return
         place_at = at
-        if self.grid_beats:
+        if self.toggle_mode in ("wrong_time", "wrong_time_sticky"):
+            place_at = self.stray_time if self.stray_time is not None else at + 5.0
+        elif self.grid_beats:
             place_at = round(at / self.grid_beats) * self.grid_beats
         new_cue = LateCue(str(self._next_default_num), place_at, refuse_rename=self.refuse_rename)
         self._next_default_num += 1
@@ -1000,6 +999,12 @@ class LateCueSong(LateSong):
                 if self.inject_cue_on_commit is not None:
                     self._cue_points.append(self.inject_cue_on_commit)
                     self.inject_cue_on_commit = None
+                if self.remove_cue_on_commit is not None:
+                    self._cue_points = [
+                        cp for cp in self._cue_points
+                        if abs(cp.time - self.remove_cue_on_commit) >= 0.01
+                    ]
+                    self.remove_cue_on_commit = None
         if self._pending_cues is not None:
             self._cue_points = self._pending_cues
             self._pending_cues = None
@@ -1059,10 +1064,19 @@ class TestCuePointsLateSong:
         assert "was not created at requested beat 326.0" in response["message"]
 
     def test_create_fails_when_cue_lands_at_wrong_beat(self):
-        song = LateCueSong(current_song_time=0.0, toggle_mode="wrong_time", stray_time=323.717)
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Outro", 400.0)],
+            toggle_mode="wrong_time",
+            stray_time=323.717,
+        )
         response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
         assert response["status"] == "error"
         assert "landed at beat 323.717 instead of requested beat 326.0" in response["message"]
+        assert "grid snapping" in response["message"]
+        assert song.toggle_calls == [326.0, 323.717]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (400.0, "Outro")]
 
     def test_create_fails_when_name_does_not_stick(self):
         song = LateCueSong(current_song_time=0.0, refuse_rename=True)
@@ -1180,77 +1194,42 @@ class TestCuePointsLateSong:
         assert AbletonMCP._cue_snapshots_match([(0.0, "A")], [(1.0, "A")]) is False
         assert AbletonMCP._cue_snapshots_match([(0.0, "A")], []) is False
 
-    def test_create_zooms_arranger_and_retries_when_adaptive_grid_snaps(self):
-        song = LateCueSong(current_song_time=323.717, grid_beats=4.0)
-        zoom_level = [0]
-        visible = ["Session"]
-        zoom_calls = []
-        show_calls = []
-
-        class FakeView:
-            def is_view_visible(self, name):
-                return visible[0] == name
-
-            def show_view(self, name):
-                show_calls.append(name)
-                visible[0] = name
-
-            def zoom_view(self, direction, view_name, animate):
-                zoom_calls.append((direction, view_name, animate))
-                if direction == 3:
-                    zoom_level[0] += 1
-                elif direction == 2:
-                    zoom_level[0] -= 1
-                song.grid_beats = 0.25 if zoom_level[0] >= 10 else 4.0
-
-        script = make_script(song)
-        script.application = lambda: types.SimpleNamespace(view=FakeView())
-        script.schedule_message = committing_schedule(song)
-
-        response = script._process_command({
-            "type": "create_cue_point",
-            "params": {"time": 326.0, "name": "MUTE (bar 82 beat 3)"},
-        })
-        assert response == {
-            "status": "success",
-            "result": {"time": 326.0, "name": "MUTE (bar 82 beat 3)"},
-        }
-        assert [(cp.time, cp.name) for cp in song.cue_points] == [(326.0, "MUTE (bar 82 beat 3)")]
-        assert zoom_level[0] == 0
-        assert visible[0] == "Session"
-        assert show_calls == ["Arranger", "Session"]
-        assert sum(1 for d, _, _ in zoom_calls if d == 3) == 15
-        assert sum(1 for d, _, _ in zoom_calls if d == 2) == 15
-
-    def test_create_cleans_up_stray_and_fails_when_grid_still_snaps_after_zoom(self):
-        song = LateCueSong(current_song_time=0.0, grid_beats=4.0)
-        zoom_calls = []
-
-        class FixedGridView:
-            def is_view_visible(self, name):
-                return name == "Arranger"
-
-            def show_view(self, name):
-                raise AssertionError("Arranger already visible")
-
-            def zoom_view(self, direction, view_name, animate):
-                zoom_calls.append(direction)
-
-        script = make_script(song)
-        script.application = lambda: types.SimpleNamespace(view=FixedGridView())
-        script.schedule_message = committing_schedule(song)
-
-        response = script._process_command({
-            "type": "create_cue_point",
-            "params": {"time": 326.0, "name": "MUTE"},
-        })
+    def test_create_cleans_up_stray_and_fails_when_grid_snaps(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Outro", 400.0)],
+            grid_beats=4.0,
+        )
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
         assert response["status"] == "error"
         assert "landed at beat 328.0 instead of requested beat 326.0" in response["message"]
-        assert song.cue_points == ()
-        assert zoom_calls.count(3) == 15 and zoom_calls.count(2) == 15
+        assert "grid snapping" in response["message"]
+        assert song.toggle_calls == [326.0, 328.0]
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [
+            (0.0, "Intro"), (400.0, "Outro")]
 
-    def test_arranger_zoom_view_returns_none_without_zoom_capability(self):
-        script = make_script(LateCueSong())
-        assert script._arranger_zoom_view() is None
-        script.application = lambda: types.SimpleNamespace(view=types.SimpleNamespace())
-        assert script._arranger_zoom_view() is None
+    def test_create_reports_cleanup_failure_when_stray_cue_persists(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0)],
+            toggle_mode="wrong_time_sticky",
+            stray_time=328.0,
+        )
+        response, _ = self._send(song, "create_cue_point", {"time": 326.0, "name": "MUTE"})
+        assert response["status"] == "error"
+        assert "landed at beat 328.0 instead of requested beat 326.0" in response["message"]
+        assert "grid snapping" in response["message"]
+        assert "failed to remove the stray cue" in response["message"]
+        assert song.toggle_calls == [326.0, 328.0]
+
+    def test_delete_refuses_when_cue_disappears_while_waiting(self):
+        song = LateCueSong(
+            current_song_time=0.0,
+            cue_points=[LateCue("Intro", 0.0), LateCue("Drop", 326.0)],
+            remove_cue_on_commit=326.0,
+        )
+        response, _ = self._send(song, "delete_cue_point", {"time": 326.0})
+        assert response["status"] == "error"
+        assert "No cue point at this position (beat 326.0)" in response["message"]
+        assert song.toggle_calls == []
+        assert [(cp.time, cp.name) for cp in song.cue_points] == [(0.0, "Intro")]
