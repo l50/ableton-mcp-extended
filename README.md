@@ -37,7 +37,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
 
 * **Track Management:**
     * Create, duplicate (`duplicate_track`), rename, select (`select_track`), and get detailed information for MIDI and audio tracks. `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change. See [Duplicating tracks](#duplicating-tracks).
-    * Control track properties: volume, panning, mute, solo, and arm.
+    * Control track properties: volume, panning, mute, solo, and arm. Mixer setters refuse silent linked changes when the target track is part of a multi-track selection unless `allow_linked=True` is passed. See [Multi-track selection and linked mixer changes](#multi-track-selection-and-linked-mixer-changes).
     * Set a track's input type/channel and monitoring (In/Auto/Off) by the names Live shows.
     * Address tracks by number, name, or return letter, with an `expect_name` guard so a write fails instead of hitting the wrong track.
     * Change several tracks' mute/solo/arm/input/monitoring in one validated batch, with a dry run.
@@ -295,6 +295,16 @@ track name, or is the track name followed by `, ` and a status such as `Frozen`,
 case-sensitively; so `Kick` and `Kick Sub` coexist, but `Kick` next to a track named
 `Kick, Sub` is refused as ambiguous. Avoid
 renaming, adding, deleting or reordering duplicate-named tracks while the operation runs.
+
+## Multi-track selection and linked mixer changes
+
+When multiple tracks are selected together in Live, changing a mixer control on one selected track moves every selected track together. To prevent silent side effects, `set_track_volume`, `set_track_panning`, `set_track_mute`, `set_track_solo`, `set_track_arm`, `set_track_input`, `set_track_monitoring` and `set_tracks_state` accept an optional `allow_linked` flag (default `False`):
+
+- With `allow_linked=False` (default): if the target track is part of a multi-track selection (checked via `Track.is_part_of_selection` before writing for volume, panning, mute, monitoring and input routing) or if writing moves any other track (checked against a pre-write snapshot of every track), the call fails with a multi-selection error (`deselect first or pass allow_linked=true`) and leaves every track's value as it was (restoring and confirming originals if a write already ran).
+- With `allow_linked=True`: the write is applied and, whenever at least one other track changed, the reply includes a `linked_changes` list naming every track whose value changed along with its before and after values (including dB for volume). Automated parameters read their automation value at the playhead and are only listed if their value actually changed.
+- When only the target track is affected, the reply is unchanged.
+
+---
 
 ## Duplicating tracks
 

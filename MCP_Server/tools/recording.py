@@ -132,8 +132,13 @@ def set_track_mute(
     track_name: str = "",
     return_track: str = "",
     expect_name: str = "",
+    allow_linked: bool = False,
 ) -> str:
     """Mute or unmute a track or return track.
+
+    If writing also changes other tracks because of a multi-track selection,
+    the default (allow_linked=False) restores all tracks and fails; with
+    allow_linked=True the reply includes linked_changes.
 
     Parameters:
     - track_index: Track number (1-based, groups included). 0 = use track_name or return_track.
@@ -141,11 +146,14 @@ def set_track_mute(
     - track_name: Track name (case-insensitive exact match) instead of track_index.
     - return_track: Return track letter ("A", "B", ...) or 1-based number.
     - expect_name: If given, fail without changing anything unless the addressed track has this name.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, track, mute, solo, muted_via_solo, warnings}.
+    Returns JSON: {ok, track, mute, solo, muted_via_solo, warnings} (plus linked_changes when other tracks moved).
     """
     params = track_ref_params(track_index, track_name, return_track, expect_name)
     params["mute"] = bool(mute)
+    if allow_linked:
+        params["allow_linked"] = True
     return _send("set_track_mute", params)
 
 
@@ -158,11 +166,15 @@ def set_track_solo(
     track_name: str = "",
     return_track: str = "",
     expect_name: str = "",
+    allow_linked: bool = False,
 ) -> str:
     """Solo or unsolo a track or return track.
 
     Live's API bypasses exclusive solo, so soloing through it does not unsolo
     other tracks. Pass exclusive=True to unsolo every other track first.
+    If writing also changes other tracks because of a multi-track selection,
+    the default (allow_linked=False) restores all tracks and fails; with
+    allow_linked=True the reply includes linked_changes.
 
     Parameters:
     - track_index: Track number (1-based, groups included). 0 = use track_name or return_track.
@@ -171,12 +183,15 @@ def set_track_solo(
     - track_name: Track name (case-insensitive exact match) instead of track_index.
     - return_track: Return track letter ("A", "B", ...) or 1-based number.
     - expect_name: If given, fail without changing anything unless the addressed track has this name.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, track, solo, unsoloed, warnings}.
+    Returns JSON: {ok, track, solo, unsoloed, warnings} (plus linked_changes when other tracks moved).
     """
     params = track_ref_params(track_index, track_name, return_track, expect_name)
     params["solo"] = bool(solo)
     params["exclusive"] = bool(exclusive)
+    if allow_linked:
+        params["allow_linked"] = True
     return _send("set_track_solo", params)
 
 
@@ -188,12 +203,16 @@ def set_track_arm(
     exclusive: bool = False,
     track_name: str = "",
     expect_name: str = "",
+    allow_linked: bool = False,
 ) -> str:
     """Arm or disarm a track for recording.
 
     Group, return and master tracks have no Arm state and are refused. A
     frozen track cannot be armed (disarming it works). Check
-    get_recording_status before recording.
+    get_recording_status before recording. If writing also changes other tracks
+    because of a multi-track selection, the default (allow_linked=False)
+    restores all tracks and fails; with allow_linked=True the reply includes
+    linked_changes.
 
     Parameters:
     - track_index: Track number (1-based, groups included). 0 = use track_name.
@@ -201,14 +220,17 @@ def set_track_arm(
     - exclusive: With arm=True, disarm every other armed track in the same step.
     - track_name: Track name (case-insensitive exact match) instead of track_index.
     - expect_name: If given, fail without changing anything unless the addressed track has this name.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, track, arm, implicit_arm, input, monitoring, disarmed, warnings}.
+    Returns JSON: {ok, track, arm, implicit_arm, input, monitoring, disarmed, warnings} (plus linked_changes when other tracks moved).
     Warnings flag an armed track with input "No Input", monitoring "In",
     other tracks still armed, and implicit_arm (Live's auto-arm).
     """
     params = track_ref_params(track_index, track_name, "", expect_name)
     params["arm"] = bool(arm)
     params["exclusive"] = bool(exclusive)
+    if allow_linked:
+        params["allow_linked"] = True
     return _send("set_track_arm", params)
 
 
@@ -244,13 +266,17 @@ def set_track_input(
     track_index: int = 0,
     track_name: str = "",
     expect_name: str = "",
+    allow_linked: bool = False,
 ) -> str:
     """Set a track's input type and channel by the names Live shows.
 
     Names are matched case-insensitively against the options Live offers
     (see get_track_routing_options), e.g. input_type="Ext. In" with
     input_channel="4", or input_type="No Input" so a guide track cannot record.
-    If the channel is not offered, the input is left unchanged.
+    If the channel is not offered, the input is left unchanged. If writing also
+    changes other tracks because of a multi-track selection, the default
+    (allow_linked=False) restores all tracks and fails; with allow_linked=True
+    the reply includes linked_changes.
 
     Parameters:
     - input_type: Input type name, e.g. "Ext. In", "No Input", or another track's name.
@@ -258,14 +284,17 @@ def set_track_input(
     - track_index: Track number (1-based, groups included). 0 = use track_name.
     - track_name: Track name (case-insensitive exact match) instead of track_index.
     - expect_name: If given, fail without changing anything unless the addressed track has this name.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, track, input: {type, channel}, available_channels, arm, warnings}.
+    Returns JSON: {ok, track, input: {type, channel}, available_channels, arm, warnings} (plus linked_changes when other tracks moved).
     """
     if not str(input_type or "").strip():
         raise ValueError("input_type is required")
     params = track_ref_params(track_index, track_name, "", expect_name)
     params["input_type"] = str(input_type)
     params["input_channel"] = str(input_channel or "")
+    if allow_linked:
+        params["allow_linked"] = True
     return _send("set_track_input", params)
 
 
@@ -276,22 +305,29 @@ def set_track_monitoring(
     track_index: int = 0,
     track_name: str = "",
     expect_name: str = "",
+    allow_linked: bool = False,
 ) -> str:
     """Set a track's monitoring to In, Auto or Off.
 
-    Group, return, master and frozen tracks are refused.
+    Group, return, master and frozen tracks are refused. If writing also
+    changes other tracks because of a multi-track selection, the default
+    (allow_linked=False) restores all tracks and fails; with allow_linked=True
+    the reply includes linked_changes.
 
     Parameters:
     - state: "in", "auto" or "off".
     - track_index: Track number (1-based, groups included). 0 = use track_name.
     - track_name: Track name (case-insensitive exact match) instead of track_index.
     - expect_name: If given, fail without changing anything unless the addressed track has this name.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, track, monitoring, warnings}.
+    Returns JSON: {ok, track, monitoring, warnings} (plus linked_changes when other tracks moved).
     """
     value = normalize_monitoring(state)
     params = track_ref_params(track_index, track_name, "", expect_name)
     params["state"] = value
+    if allow_linked:
+        params["allow_linked"] = True
     return _send("set_track_monitoring", params)
 
 
@@ -300,6 +336,7 @@ def set_tracks_state(
     ctx: Context,
     changes: list[dict[str, Any]],
     dry_run: bool = False,
+    allow_linked: bool = False,
 ) -> str:
     """Change several tracks' mute/solo/arm/input/monitoring in one validated batch.
 
@@ -307,6 +344,9 @@ def set_tracks_state(
     the whole batch and lists every problem, so a batch is never half
     applied; if Live rejects a write part-way, the earlier changes are
     restored. Use dry_run=True to show which tracks would change first.
+    If applying the batch also changes tracks not in the batch because of a
+    multi-track selection, the default (allow_linked=False) restores all tracks
+    and fails; with allow_linked=True the reply includes linked_changes.
 
     Parameters:
     - changes: List of objects. Each names one track with track_index
@@ -316,8 +356,9 @@ def set_tracks_state(
       Example: [{"track_name": "Guide", "input_type": "No Input", "arm": false},
                 {"track_index": 3, "expect_name": "Gtr DI", "mute": true}]
     - dry_run: True = validate and show the resolved targets without changing anything.
+    - allow_linked: If True, permit linked changes on other selected tracks and report them in linked_changes.
 
-    Returns JSON: {ok, dry_run, changes: [{track, before, after or requested}], warnings}.
+    Returns JSON: {ok, dry_run, changes: [{track, before, after or requested}], warnings} (plus linked_changes when other tracks moved).
     """
     if not isinstance(changes, list) or not changes:
         raise ValueError("changes must be a non-empty list")
@@ -329,7 +370,10 @@ def set_tracks_state(
             problems.append(f"change {number}: {e}")
     if problems:
         raise ValueError("rejected the whole batch; nothing was changed. " + "; ".join(problems))
-    return _send("set_tracks_state", {"changes": converted, "dry_run": bool(dry_run)})
+    payload: dict[str, Any] = {"changes": converted, "dry_run": bool(dry_run)}
+    if allow_linked:
+        payload["allow_linked"] = True
+    return _send("set_tracks_state", payload)
 
 
 @ableton_tool("getting recording status")
