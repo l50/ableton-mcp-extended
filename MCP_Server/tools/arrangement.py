@@ -1,7 +1,8 @@
 """Arrangement tools: song position, loop, cue points, clips and automation.
 
 Positions are given as a 1-based bar (converted with the Set's current time
-signature) or, when the bar is 0, as a 0-based beat.
+signature) or, when the bar is 0, as a 0-based beat. Cue-point tools also
+accept a 0-based beat offset within *bar* when *bar* > 0.
 """
 
 from mcp.server.fastmcp import Context
@@ -260,33 +261,70 @@ def jump_to_cue_point(ctx: Context, direction: str = "", name: str = "") -> str:
     return f"Jumped to cue point: {result}"
 
 
+def _cue_position_to_beat(bar: int, beat: float, num: int, denom: int) -> float:
+    """Resolve a cue position in beats: 1-based bar + 0-based beat offset, or absolute beat when bar is 0."""
+    if bar < 0:
+        raise ValueError(f"bar must be >= 0, got {bar}")
+    if beat < 0:
+        raise ValueError(f"beat must be >= 0, got {beat}")
+    if bar > 0:
+        return bar_to_beat(bar, num, denom) + beat
+    return float(beat)
+
+
 @ableton_tool("creating cue point")
 def create_cue_point(ctx: Context, bar: int = 0, beat: float = 0.0, name: str = "") -> str:
-    """Create a cue point at a position.
+    """Create a cue point (locator) at a position and verify it landed there.
+
+    Moves the playhead, waits for Live to apply the new song time on a later
+    tick before toggling the cue, re-reads Live's cue points to verify the
+    position and name, and reports the actual bar and beat time. Fails if a
+    cue point already exists there, if the playhead does not move to the
+    requested beat, or if the cue or its name does not stick.
 
     Parameters:
-    - bar: Bar number (1-based).
-    - beat: Beat position (0-based).
-    - name: Name for the cue point.
+    - bar: Bar number (1-based). When > 0, *beat* is added as a 0-based beat
+      offset within that bar (e.g., bar=82, beat=2 in 4/4 is beat 326.0).
+      When 0, *beat* is an absolute 0-based beat position in the song.
+    - beat: 0-based beat offset within *bar* when bar > 0, or absolute 0-based
+      beat position when bar is 0.
+    - name: Optional name for the cue point.
     """
     ableton = connection.get_ableton_connection()
-    time_val = _convert_bar_to_beat(bar, beat)
-    ableton.send_command("create_cue_point", {"time": time_val, "name": name})
-    return f"Created cue point '{name}' at bar {bar if bar > 0 else '?'}"
+    num, denom = _get_time_signature()
+    time_val = _cue_position_to_beat(bar, beat, num, denom)
+    result = ableton.send_command("create_cue_point", {"time": time_val, "name": name})
+    actual_time = float(result.get("time", time_val))
+    actual_name = result.get("name", name)
+    actual_bar = beat_to_bar(actual_time, num, denom)
+    return f"Created cue point '{actual_name}' at bar {actual_bar} (time: {actual_time} beats)"
 
 
 @ableton_tool("deleting cue point")
 def delete_cue_point(ctx: Context, bar: int = 0, beat: float = 0.0) -> str:
-    """Delete a cue point at a position.
+    """Delete the cue point (locator) at a position and verify only it was removed.
+
+    Refuses when no cue point exists at the requested position. Moves the
+    playhead to that cue's exact beat, waits for Live to apply it on a later
+    tick before toggling, re-reads Live's cue points to confirm only that cue
+    was removed, and reports the deleted cue's bar and beat time.
 
     Parameters:
-    - bar: Bar number (1-based).
-    - beat: Beat position (0-based).
+    - bar: Bar number (1-based). When > 0, *beat* is added as a 0-based beat
+      offset within that bar (e.g., bar=82, beat=2 in 4/4 is beat 326.0).
+      When 0, *beat* is an absolute 0-based beat position in the song.
+    - beat: 0-based beat offset within *bar* when bar > 0, or absolute 0-based
+      beat position when bar is 0.
     """
     ableton = connection.get_ableton_connection()
-    time_val = _convert_bar_to_beat(bar, beat)
-    ableton.send_command("delete_cue_point", {"time": time_val})
-    return f"Deleted cue point at bar {bar if bar > 0 else '?'}"
+    num, denom = _get_time_signature()
+    time_val = _cue_position_to_beat(bar, beat, num, denom)
+    result = ableton.send_command("delete_cue_point", {"time": time_val})
+    actual_time = float(result.get("time", time_val))
+    actual_name = result.get("name", "")
+    actual_bar = beat_to_bar(actual_time, num, denom)
+    label = f" '{actual_name}'" if actual_name else ""
+    return f"Deleted cue point{label} at bar {actual_bar} (time: {actual_time} beats)"
 
 
 @ableton_tool("creating arrangement MIDI clip")
