@@ -36,6 +36,34 @@ def optional_to_zero_based(index: int, field_name: str = "index") -> int | None:
     return index - 1
 
 
+def validate_track_indices(
+    track_indices: Any,
+    *,
+    empty_hint: str = "omit it to apply to all tracks",
+) -> list[int] | None:
+    """Validate optional 1-based track_indices and return deduplicated 0-based ints.
+
+    Returns None when *track_indices* is None. Raises ValueError for non-sequence
+    values, empty lists, non-integer/boolean entries, or values < 1.
+    """
+    if track_indices is None:
+        return None
+    if not isinstance(track_indices, (list, tuple)):
+        raise ValueError("track_indices must be a list of 1-based track numbers or null")
+    if not track_indices:
+        raise ValueError(f"track_indices must not be empty; {empty_hint}")
+    seen: set[int] = set()
+    zero_based: list[int] = []
+    for idx in track_indices:
+        if isinstance(idx, bool) or not isinstance(idx, int):
+            raise ValueError("track_indices entries must be 1-based integers")
+        zi = to_zero_based(idx, "track_indices")
+        if zi not in seen:
+            seen.add(zi)
+            zero_based.append(zi)
+    return zero_based
+
+
 def arrangement_clip_target(clip_index: int, clip_name: str) -> dict[str, Any]:
     """Build the clip-addressing params for arrangement clip commands.
 

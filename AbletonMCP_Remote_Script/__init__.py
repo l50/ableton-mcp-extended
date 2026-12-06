@@ -3340,17 +3340,18 @@ class AbletonMCP(ControlSurface):
         clip on the track was playing or triggered.
         """
         active_slots = []
-        clip_slots = self._safe_attr(track, "clip_slots")
-        if clip_slots:
-            for slot in clip_slots:
-                if getattr(slot, "has_clip", False) is True:
-                    clip = getattr(slot, "clip", None)
-                    is_playing = (clip is not None
-                                  and getattr(clip, "is_playing", False) is True)
-                    is_triggered = getattr(slot, "is_triggered", False) is True
-                    if is_playing or is_triggered:
-                        active_slots.append(slot)
-        if not active_slots and self._track_playing_session_slot(track) is None:
+        raw_clip_slots = self._safe_attr(track, "clip_slots")
+        clip_slots = list(raw_clip_slots) if raw_clip_slots else []
+        for slot in clip_slots:
+            if getattr(slot, "has_clip", False) is True:
+                clip = getattr(slot, "clip", None)
+                is_playing = (clip is not None
+                              and getattr(clip, "is_playing", False) is True)
+                is_triggered = getattr(slot, "is_triggered", False) is True
+                if is_playing or is_triggered:
+                    active_slots.append(slot)
+        playing_slot = self._track_playing_session_slot(track)
+        if not active_slots and playing_slot is None:
             return False
 
         stop_all = getattr(track, "stop_all_clips", None)
@@ -3359,10 +3360,19 @@ class AbletonMCP(ControlSurface):
                 stop_all(False)
             except TypeError:
                 stop_all()
-        else:
-            for slot in active_slots:
-                slot.stop()
-        return True
+            return True
+
+        slots_to_stop = active_slots
+        if not slots_to_stop and playing_slot is not None and 0 <= playing_slot < len(clip_slots):
+            slots_to_stop = [clip_slots[playing_slot]]
+
+        stopped = False
+        for slot in slots_to_stop:
+            stop_slot = getattr(slot, "stop", None)
+            if callable(stop_slot):
+                stop_slot()
+                stopped = True
+        return stopped
 
     def _validate_back_to_arrangement_indices(self, params, track_count):
         """Validate optional 0-based track_indices before changing Live state."""
@@ -3395,13 +3405,15 @@ class AbletonMCP(ControlSurface):
         return unique_indices
 
     def _back_to_arrangement_steps(self, params):
-        """Stop playing Session clips, clear song.back_to_arranger, and read state back.
+        """Stop playing Session clips, return targeted tracks to Arrangement, and read state back.
 
         A stepped handler (see _run_steps): validates track_indices before
-        changing anything, stops playing Session clips on the selected tracks,
-        sets song.back_to_arranger = False, yields one tick for Live to commit
-        the change, and reads back back_to_arranger and any still-overridden
-        tracks.
+        changing anything, stops playing or triggered Session clips on the
+        selected tracks, clears track.back_to_arranger on each targeted track
+        when track_indices is given (leaving unselected tracks' Session playback
+        untouched) or clears song.back_to_arranger globally when omitted, yields
+        one tick for Live to commit the change, and reads back
+        song.back_to_arranger and any still-overridden tracks.
         """
         try:
             tracks = list(self._song.tracks)
@@ -3415,8 +3427,11 @@ class AbletonMCP(ControlSurface):
             for idx, track in target_tracks:
                 if self._stop_track_session_clips(track):
                     stopped_tracks.append({"index": idx, "name": track.name})
+                if indices is not None:
+                    track.back_to_arranger = False
 
-            self._song.back_to_arranger = False
+            if indices is None:
+                self._song.back_to_arranger = False
         except Exception as e:
             self.log_message("Error returning to arrangement: " + str(e))
             raise

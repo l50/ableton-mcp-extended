@@ -60,7 +60,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Split an arrangement clip at a beat (`split_arrangement_clip`), move its end (`set_arrangement_clip_end`), or set its start and end markers (`set_arrangement_clip_bounds`) without changing its loop state.
     * See [Arrangement clip notes, trimming and splitting](#arrangement-clip-notes-trimming-and-splitting).
     * `get_arrangement_info` lists each clip's exact beats (start, end, length), its loop and markers, the transport loop's start and length in beats, and flags tracks overridden by a Session View clip (`[OVERRIDDEN BY SESSION]`, mirrored as `overridden_by_session` in `get_track_info`).
-    * Return playback from Session View clips to the Arrangement with `back_to_arrangement(track_indices=None)`, which stops playing Session clips (on all tracks or the specified 1-based tracks), clears Live's Back to Arrangement state, and reads it back.
+    * Return playback from Session View clips to the Arrangement with `back_to_arrangement(track_indices=None)`, which stops playing Session clips and clears Back to Arrangement state on all tracks (or only the specified 1-based tracks without disturbing other tracks' Session clips), then reads the state back.
 
 * **Device and Parameter Control:**
     * Load instruments and effects from Ableton's browser by URI.
@@ -437,7 +437,7 @@ Live's API has no call that splits an arrangement clip or sets its end. `split_a
 
 `set_arrangement_loop` reports the loop as Live shows it after the change: Live applies loop changes after the command returns, so the reply is read on Live's next tick, and it warns when Live's loop differs from the one asked for. `start_beat=0` puts the loop at the start of the song.
 
-`back_to_arrangement(track_indices=None)` stops playing Session clips (on all tracks when omitted, or only the given 1-based `track_indices`, refusing out-of-range indices before changing anything), sets Live's `song.back_to_arranger` to `False`, and reads back `back_to_arranger`, `stopped_tracks`, and any remaining `overridden_tracks` after Live applies the change. Both `get_track_info` (`overridden_by_session`) and `get_arrangement_info` (`[OVERRIDDEN BY SESSION]` and the Back to Arrangement header note) report when a track's Arrangement clips are overridden by Session View.
+`back_to_arrangement(track_indices=None)` stops playing or triggered Session clips and returns tracks to the Arrangement (refusing out-of-range indices before changing anything). When `track_indices` is omitted, it stops Session clips on all tracks and sets Live's global `song.back_to_arranger = False`; when 1-based `track_indices` are given, it stops Session clips and sets `track.back_to_arranger = False` only on those tracks so unselected tracks keep playing in Session View (Live keeps `song.back_to_arranger` `True` while any other track remains overridden and clears it once none remain). After Live applies the change, it reads back `back_to_arranger`, `stopped_tracks`, and any remaining `overridden_tracks`, judging `ok` on the targeted tracks (requiring `back_to_arranger` to be `False` when no tracks remain overridden). Both `get_track_info` (`overridden_by_session`) and `get_arrangement_info` (`[OVERRIDDEN BY SESSION]` and the Back to Arrangement header note) report when a track's Arrangement clips are overridden by Session View.
 
 ---
 

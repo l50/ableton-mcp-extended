@@ -88,9 +88,9 @@ class _FakeClipSlot:
         self.clip.is_playing = True
         if self._track is not None:
             self._track.playing_slot_index = self._slot_index
-            self._track.back_to_arranger = True
+            self._track._back_to_arranger = True
             if self._track._song is not None:
-                self._track._song.back_to_arranger = True
+                self._track._song._back_to_arranger = True
 
     def stop(self):
         self.stop_calls += 1
@@ -111,6 +111,7 @@ class _FakeTrack:
         session_clips=(),
         playing_slot_index=-1,
         back_to_arranger=False,
+        reject_clear=False,
     ):
         self.name = name
         self.has_midi_input = is_midi
@@ -125,7 +126,9 @@ class _FakeTrack:
         self.devices = []
         self.arrangement_clips = list(arrangement_clips)
         self.playing_slot_index = playing_slot_index
-        self.back_to_arranger = back_to_arranger
+        self._back_to_arranger = back_to_arranger
+        self.reject_clear = reject_clear
+        self.bta_writes = []
         self._song = None
         self.stop_all_calls = []
         self.clip_slots = []
@@ -135,18 +138,43 @@ class _FakeTrack:
             if clip is not None and clip.is_playing and self.playing_slot_index < 0:
                 self.playing_slot_index = idx
 
-    def stop_all_clips(self, quantized=True):
-        self.stop_all_calls.append(quantized)
+    def _clear_session_playback(self):
         for slot in self.clip_slots:
             slot.is_triggered = False
             if slot.has_clip:
                 slot.clip.is_playing = False
         self.playing_slot_index = -1
 
+    def stop_all_clips(self, quantized=True):
+        self.stop_all_calls.append(quantized)
+        self._clear_session_playback()
+
+    @property
+    def back_to_arranger(self):
+        return self._back_to_arranger
+
+    @back_to_arranger.setter
+    def back_to_arranger(self, value):
+        self.bta_writes.append(value)
+        if self.reject_clear and not value:
+            return
+        self._back_to_arranger = bool(value)
+        if not value:
+            self._clear_session_playback()
+        if self._song is not None:
+            self._song._sync_back_to_arranger()
+
 
 class _FakeSong:
-    def __init__(self, tracks=(), *, back_to_arranger=False, reject_clear=False,
-                 clear_tracks_on_bta=False):
+    """Models Ableton Live's LOM back_to_arranger semantics.
+
+    Setting song.back_to_arranger = False stops Session playback and clears
+    back_to_arranger on every track. Setting track.back_to_arranger = False
+    returns only that track and updates song.back_to_arranger to whether any
+    track remains overridden.
+    """
+
+    def __init__(self, tracks=(), *, back_to_arranger=False, reject_clear=False):
         self.tracks = list(tracks)
         for track in self.tracks:
             track._song = self
@@ -164,8 +192,15 @@ class _FakeSong:
         self.arrangement_overdub = False
         self._back_to_arranger = back_to_arranger
         self.reject_clear = reject_clear
-        self.clear_tracks_on_bta = clear_tracks_on_bta
         self.bta_writes = []
+
+    def _sync_back_to_arranger(self):
+        any_overridden = any(
+            t._back_to_arranger or t.playing_slot_index >= 0 for t in self.tracks
+        )
+        if self.reject_clear and not any_overridden:
+            return
+        self._back_to_arranger = any_overridden
 
     @property
     def back_to_arranger(self):
@@ -179,9 +214,8 @@ class _FakeSong:
         self._back_to_arranger = bool(value)
         if not value:
             for track in self.tracks:
-                if self.clear_tracks_on_bta:
-                    track.stop_all_clips(False)
-                track.back_to_arranger = False
+                track._clear_session_playback()
+                track._back_to_arranger = False
 
 
 def _make_script(song):
@@ -335,13 +369,50 @@ class TestRemoteBackToArrangement:
 
         assert response["status"] == "success"
         result = response["result"]
-        assert result["back_to_arranger"] is False
+        assert result["back_to_arranger"] is True
         assert result["stopped_tracks"] == [{"index": 0, "name": "Guitar"}]
         assert guitar.stop_all_calls == [False]
+        assert guitar.bta_writes == [False]
+        assert guitar.back_to_arranger is False
+        assert guitar.clip_slots[0].clip.is_playing is False
         assert drums.stop_all_calls == []
-        assert song.bta_writes == [False]
-        # Track 1's fake clip wasn't stopped by track 0's stop_all_clips, so readback reports it.
+        assert drums.bta_writes == []
+        assert drums.back_to_arranger is True
+        assert drums.clip_slots[0].clip.is_playing is True
+        assert song.bta_writes == []
+        assert song.back_to_arranger is True
         assert result["overridden_tracks"] == [{"index": 1, "name": "Drums"}]
+
+    def test_specified_track_clears_song_bta_when_no_other_track_overridden(self):
+        guitar = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+            back_to_arranger=True,
+        )
+        drums = _FakeTrack(
+            "Drums",
+            session_clips=[_FakeSessionClip("Beat", is_playing=False)],
+            back_to_arranger=False,
+        )
+        song = _FakeSong([guitar, drums], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command(
+            {"type": "back_to_arrangement", "params": {"track_indices": [0]}}
+        )
+
+        assert response == {
+            "status": "success",
+            "result": {
+                "back_to_arranger": False,
+                "stopped_tracks": [{"index": 0, "name": "Guitar"}],
+                "overridden_tracks": [],
+            },
+        }
+        assert guitar.bta_writes == [False]
+        assert drums.bta_writes == []
+        assert song.bta_writes == []
+        assert song.back_to_arranger is False
 
     @pytest.mark.parametrize("bad_indices", [[-1], [2], [0, 2], [99]])
     def test_out_of_range_index_refused_before_changing_anything(self, bad_indices):
@@ -448,6 +519,39 @@ class TestRemoteBackToArrangement:
         assert track.clip_slots[0].clip.is_playing is False
         assert response["result"]["stopped_tracks"] == [{"index": 0, "name": "Guitar"}]
 
+    def test_fallback_stops_playing_slot_index_when_active_slots_empty(self):
+        track = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=False)],
+            playing_slot_index=0,
+            back_to_arranger=True,
+        )
+        track.stop_all_clips = None
+        song = _FakeSong([track], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command({"type": "back_to_arrangement", "params": {}})
+
+        assert response["status"] == "success"
+        assert track.clip_slots[0].stop_calls == 1
+        assert response["result"]["stopped_tracks"] == [{"index": 0, "name": "Guitar"}]
+
+    def test_fallback_does_not_report_stopped_when_no_slot_stop_issued(self):
+        track = _FakeTrack(
+            "Guitar",
+            session_clips=[],
+            playing_slot_index=2,
+            back_to_arranger=True,
+        )
+        track.stop_all_clips = None
+        song = _FakeSong([track], back_to_arranger=True)
+        script = _make_script(song)
+
+        response = script._process_command({"type": "back_to_arrangement", "params": {}})
+
+        assert response["status"] == "success"
+        assert response["result"]["stopped_tracks"] == []
+
     def test_stops_triggered_queued_session_clip(self):
         track = _FakeTrack(
             "Guitar",
@@ -470,7 +574,6 @@ class TestRemoteBackToArrangement:
             session_clips=[_FakeSessionClip("Loop", is_playing=True)],
             back_to_arranger=True,
         )
-        song = _FakeSong([track], back_to_arranger=True)
         pending = {"bta": None}
 
         class _DeferredSong(_FakeSong):
@@ -552,7 +655,7 @@ class TestBackToArrangementTool:
             arrangement_clips=[_FakeArrangementClip("Bass Line", 0.0, 16.0)],
             session_clips=[_FakeSessionClip("Bass Loop", is_playing=False)],
         )
-        song = _FakeSong([guitar, bass], clear_tracks_on_bta=True)
+        song = _FakeSong([guitar, bass])
         script = _make_script(song)
         bridge = _RemoteScriptBridge(script)
 
@@ -624,12 +727,90 @@ class TestBackToArrangementTool:
 
         assert reply == {
             "ok": True,
-            "back_to_arranger": False,
+            "back_to_arranger": True,
             "stopped_tracks": [{"track_index": 1, "name": "Guitar"}],
             "overridden_tracks": [{"track_index": 2, "name": "Bass"}],
         }
         assert guitar.stop_all_calls == [False]
+        assert guitar.bta_writes == [False]
+        assert guitar.back_to_arranger is False
         assert bass.stop_all_calls == []
+        assert bass.bta_writes == []
+        assert bass.clip_slots[0].clip.is_playing is True
+        assert bass.back_to_arranger is True
+        assert song.bta_writes == []
+        assert song.back_to_arranger is True
+
+    def test_end_to_end_specific_track_flips_song_bta_false_when_last_overridden(self):
+        guitar = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+            back_to_arranger=True,
+        )
+        bass = _FakeTrack(
+            "Bass",
+            session_clips=[_FakeSessionClip("Bass Loop", is_playing=False)],
+            back_to_arranger=False,
+        )
+        song = _FakeSong([guitar, bass], back_to_arranger=True)
+        script = _make_script(song)
+        bridge = _RemoteScriptBridge(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            reply = json.loads(tools.arrangement.back_to_arrangement(CTX, track_indices=[1]))
+
+        assert reply == {
+            "ok": True,
+            "back_to_arranger": False,
+            "stopped_tracks": [{"track_index": 1, "name": "Guitar"}],
+            "overridden_tracks": [],
+        }
+        assert song.bta_writes == []
+        assert guitar.bta_writes == [False]
+        assert song.back_to_arranger is False
+
+    def test_reports_ok_false_when_live_leaves_targeted_track_overridden(self):
+        guitar = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+            back_to_arranger=True,
+            reject_clear=True,
+        )
+        bass = _FakeTrack(
+            "Bass",
+            session_clips=[_FakeSessionClip("Bass Loop", is_playing=True)],
+            back_to_arranger=True,
+        )
+        song = _FakeSong([guitar, bass], back_to_arranger=True)
+        script = _make_script(song)
+        bridge = _RemoteScriptBridge(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            reply = json.loads(tools.arrangement.back_to_arrangement(CTX, track_indices=[1]))
+
+        assert reply["ok"] is False
+        assert reply["back_to_arranger"] is True
+        assert reply["overridden_tracks"] == [
+            {"track_index": 1, "name": "Guitar"},
+            {"track_index": 2, "name": "Bass"},
+        ]
+
+    def test_reports_ok_false_when_no_tracks_overridden_but_song_bta_stays_true(self):
+        guitar = _FakeTrack(
+            "Guitar",
+            session_clips=[_FakeSessionClip("Loop", is_playing=True)],
+            back_to_arranger=True,
+        )
+        song = _FakeSong([guitar], back_to_arranger=True, reject_clear=True)
+        script = _make_script(song)
+        bridge = _RemoteScriptBridge(script)
+
+        with patch.object(connection, "get_ableton_connection", return_value=bridge):
+            reply = json.loads(tools.arrangement.back_to_arrangement(CTX, track_indices=[1]))
+
+        assert reply["ok"] is False
+        assert reply["back_to_arranger"] is True
+        assert reply["overridden_tracks"] == []
 
     def test_reports_ok_false_when_live_leaves_back_to_arranger_true(self):
         guitar = _FakeTrack(

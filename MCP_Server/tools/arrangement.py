@@ -18,6 +18,7 @@ from MCP_Server.conversions import (
     beat_to_bar,
     optional_to_zero_based,
     to_zero_based,
+    validate_track_indices,
 )
 from MCP_Server.tools.base import ableton_tool
 
@@ -149,28 +150,6 @@ def get_arrangement_info(ctx: Context, track_index: int = 0) -> str:
     return "\n".join(lines)
 
 
-def _validate_track_indices(track_indices: Any) -> list[int] | None:
-    """Validate optional 1-based track_indices and convert to deduplicated 0-based ints."""
-    if track_indices is None:
-        return None
-    if not isinstance(track_indices, (list, tuple)):
-        raise ValueError("track_indices must be a list of 1-based track numbers or null")
-    if not track_indices:
-        raise ValueError(
-            "track_indices must not be empty; omit it to return all tracks to the arrangement"
-        )
-    seen: set[int] = set()
-    zero_based: list[int] = []
-    for idx in track_indices:
-        if isinstance(idx, bool) or not isinstance(idx, int):
-            raise ValueError("track_indices entries must be 1-based integers")
-        zi = to_zero_based(idx, "track_indices")
-        if zi not in seen:
-            seen.add(zi)
-            zero_based.append(zi)
-    return zero_based
-
-
 def _format_track_refs(rows: Any) -> list[dict[str, Any]]:
     """Convert Remote Script ``{"index": 0-based, "name": ...}`` rows to 1-based track_index."""
     formatted: list[dict[str, Any]] = []
@@ -192,24 +171,32 @@ def back_to_arrangement(
     ctx: Context,
     track_indices: list[int] | None = None,
 ) -> str:
-    """Stop playing Session clips, clear Live's Back to Arrangement state, and read it back.
+    """Stop playing Session clips, return tracks to the Arrangement, and read state back.
 
     Returns Arrangement playback control after Session View clips have overridden
-    tracks (turning their Arrangement clips translucent/greyed out). Stops any
-    playing Session clips immediately (only on ``track_indices`` when provided,
-    refusing an out-of-range index before changing anything), sets
-    ``song.back_to_arranger = False`` (Live's global Back to Arrangement button),
-    and reads the state back after Live commits it.
+    tracks (turning their Arrangement clips translucent/greyed out). Refuses an
+    out-of-range index before changing anything. When ``track_indices`` is
+    omitted (null), stops playing or triggered Session clips on all tracks and
+    sets ``song.back_to_arranger = False`` (Live's global Back to Arrangement
+    button). When ``track_indices`` is provided, stops playing or triggered
+    Session clips and sets ``track.back_to_arranger = False`` only on those
+    tracks so unselected tracks keep playing in Session View (Live keeps
+    ``song.back_to_arranger`` true while any other track remains overridden and
+    clears it once none remain). Reads the state back after Live commits it.
 
     Parameters:
-    - track_indices: Optional list of 1-based session track numbers whose playing
-      Session clips should be stopped. Omit (null) to stop playing Session clips
-      on all tracks.
+    - track_indices: Optional list of 1-based session track numbers to return
+      to the Arrangement. Omit (null) to return all tracks.
 
     Returns JSON: ``{ok, back_to_arranger, stopped_tracks, overridden_tracks}``,
-    with 1-based ``track_index`` entries.
+    with 1-based ``track_index`` entries. ``ok`` is true when none of the
+    targeted tracks remain overridden (and ``back_to_arranger`` is false when
+    no tracks remain overridden).
     """
-    zero_based = _validate_track_indices(track_indices)
+    zero_based = validate_track_indices(
+        track_indices,
+        empty_hint="omit it to return all tracks to the arrangement",
+    )
     params: dict[str, Any] = {}
     if zero_based is not None:
         params["track_indices"] = zero_based
@@ -225,8 +212,9 @@ def back_to_arrangement(
         requested = {zi + 1 for zi in zero_based}
         target_overridden = any(t.get("track_index") in requested for t in overridden_tracks)
 
+    ok = not target_overridden and (bool(overridden_tracks) or not back_to_arranger)
     payload = {
-        "ok": not back_to_arranger and not target_overridden,
+        "ok": ok,
         "back_to_arranger": back_to_arranger,
         "stopped_tracks": stopped_tracks,
         "overridden_tracks": overridden_tracks,

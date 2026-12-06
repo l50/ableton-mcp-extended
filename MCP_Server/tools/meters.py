@@ -7,7 +7,7 @@ from typing import Any
 from mcp.server.fastmcp import Context
 
 from MCP_Server import connection
-from MCP_Server.conversions import to_zero_based
+from MCP_Server.conversions import validate_track_indices
 from MCP_Server.tools.base import ableton_tool
 
 METER_MIN_DURATION_MS = 1
@@ -46,25 +46,6 @@ def _validate_duration_ms(duration_ms: Any) -> float:
             f"{METER_MAX_DURATION_MS} (got {duration_ms})"
         )
     return value
-
-
-def _validate_track_indices(track_indices: Any) -> list[int] | None:
-    if track_indices is None:
-        return None
-    if not isinstance(track_indices, (list, tuple)):
-        raise ValueError("track_indices must be a list of 1-based track numbers or null")
-    if not track_indices:
-        raise ValueError("track_indices must not be empty; omit it to sample all tracks")
-    seen: set[int] = set()
-    zero_based: list[int] = []
-    for idx in track_indices:
-        if isinstance(idx, bool) or not isinstance(idx, int):
-            raise ValueError("track_indices entries must be 1-based integers")
-        zi = to_zero_based(idx, "track_indices")
-        if zi not in seen:
-            seen.add(zi)
-            zero_based.append(zi)
-    return zero_based
 
 
 def _format_meter_stats(stats: dict[str, Any]) -> dict[str, Any]:
@@ -127,7 +108,10 @@ def get_output_meters(
     tracks) report ``has_audio_output: false`` and 0.0 levels.
     """
     duration_val = _validate_duration_ms(duration_ms)
-    zero_based = _validate_track_indices(track_indices)
+    zero_based = validate_track_indices(
+        track_indices,
+        empty_hint="omit it to sample all tracks",
+    )
 
     params: dict[str, Any] = {"duration_ms": duration_val}
     if zero_based is not None:
