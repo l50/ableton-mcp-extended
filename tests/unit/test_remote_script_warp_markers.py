@@ -71,6 +71,8 @@ class FakeClip:
         self.ignore_move = False
         self.ignore_remove = False
         self.override_added_sample_time = None
+        self.override_moved_sample_time = None
+        self.override_beat_to_sample_frames = None
 
     @property
     def warp_markers(self):
@@ -85,6 +87,8 @@ class FakeClip:
         """Match Live's Clip.beat_to_sample_time: returns sample frames."""
         if not self.warping:
             raise RuntimeError("Clip is not warped")
+        if self.override_beat_to_sample_frames is not None:
+            return self.override_beat_to_sample_frames
         points = sorted(self._current_markers(), key=lambda pair: pair[0])
         if len(points) < 2:
             b0, s0 = points[0]
@@ -122,7 +126,12 @@ class FakeClip:
         markers = self._current_markers()
         for i, (b, s) in enumerate(markers):
             if abs(b - beat_time) <= 1e-6:
-                markers[i] = (b + beat_time_distance, s)
+                new_sample = (
+                    float(self.override_moved_sample_time)
+                    if self.override_moved_sample_time is not None
+                    else s
+                )
+                markers[i] = (b + beat_time_distance, new_sample)
                 markers.sort(key=lambda pair: pair[0])
                 self._pending = markers
                 return
@@ -315,9 +324,13 @@ class TestAddWarpMarker:
         assert expected in resp["message"]
         assert clip.calls == []
 
-    def test_errors_when_clip_has_invalid_sample_rate(self):
+    @pytest.mark.parametrize(
+        "sample_rate",
+        [0.0, -48000.0, float("nan"), float("inf"), float("-inf")],
+    )
+    def test_errors_when_clip_has_invalid_sample_rate(self, sample_rate):
         clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
-        clip.sample_rate = 0.0
+        clip.sample_rate = sample_rate
         script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
         resp = _send(
             script,
@@ -326,6 +339,21 @@ class TestAddWarpMarker:
         )
         assert resp["status"] == "error"
         assert "invalid sample_rate" in resp["message"]
+        assert clip.calls == []
+
+    @pytest.mark.parametrize("sample_frames", [float("nan"), float("inf"), float("-inf")])
+    def test_errors_when_beat_to_sample_time_returns_non_finite(self, sample_frames):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
+        clip.override_beat_to_sample_frames = sample_frames
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "add_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0},
+        )
+        assert resp["status"] == "error"
+        assert "non-finite" in resp["message"]
+        assert clip.calls == []
 
     def test_errors_when_live_ignores_add(self):
         clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
@@ -347,6 +375,18 @@ class TestAddWarpMarker:
             script,
             "add_warp_marker",
             {"track_index": 0, "clip_index": 0, "beat_time": 2.0, "sample_time": 1.0},
+        )
+        assert resp["status"] == "error"
+        assert "not requested" in resp["message"]
+
+    def test_errors_when_live_clamps_derived_sample_time(self):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (4.0, 2.0)])
+        clip.override_added_sample_time = 1.5
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "add_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0},
         )
         assert resp["status"] == "error"
         assert "not requested" in resp["message"]
@@ -469,6 +509,43 @@ class TestMoveWarpMarker:
         assert resp["status"] == "error"
         assert "Live did not move warp marker" in resp["message"]
 
+    @pytest.mark.parametrize("distance", [0.99995, -0.99995, -5e-5, 5e-5])
+    def test_errors_when_live_ignores_move_near_neighbour_or_sub_tolerance(self, distance):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (1.0, 0.5), (2.0, 1.0), (3.0, 1.5)])
+        clip.ignore_move = True
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "move_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0, "beat_time_distance": distance},
+        )
+        assert resp["status"] == "error"
+        assert "Live did not move warp marker" in resp["message"]
+
+    def test_allows_sub_tolerance_move_when_live_applies_it(self):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (1.0, 0.5), (2.0, 1.0), (3.0, 1.5)])
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "move_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0, "beat_time_distance": -5e-5},
+        )
+        assert resp["status"] == "success"
+        assert resp["result"]["moved"]["to_beat_time"] == pytest.approx(1.99995)
+        assert resp["result"]["moved"]["sample_time"] == pytest.approx(1.0)
+
+    def test_errors_when_live_shifts_sample_time_on_move(self):
+        clip = FakeClip(warp_markers=[(0.0, 0.0), (1.0, 0.5), (2.0, 1.0), (3.0, 1.5)])
+        clip.override_moved_sample_time = 1.25
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "move_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0, "beat_time_distance": -0.05},
+        )
+        assert resp["status"] == "error"
+        assert "sample_time shifted" in resp["message"]
+
 
 class TestRemoveWarpMarker:
     def test_removes_marker_and_reports_before_after(self):
@@ -515,6 +592,39 @@ class TestRemoveWarpMarker:
 
     def test_errors_when_live_ignores_remove(self):
         clip = FakeClip(warp_markers=[(0.0, 0.0), (2.0, 1.0), (4.0, 2.0)])
+        clip.ignore_remove = True
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "remove_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0},
+        )
+        assert resp["status"] == "error"
+        assert "Live did not remove warp marker" in resp["message"]
+
+    def test_removes_marker_with_close_neighbour_within_tolerance(self):
+        clip = FakeClip(
+            warp_markers=[(0.0, 0.0), (2.0, 1.0), (2.00005, 1.000025), (4.0, 2.0)]
+        )
+        script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
+        resp = _send(
+            script,
+            "remove_warp_marker",
+            {"track_index": 0, "clip_index": 0, "beat_time": 2.0},
+        )
+        assert resp["status"] == "success"
+        result = resp["result"]
+        assert result["removed"] == {"beat_time": 2.0, "sample_time": 1.0}
+        assert result["after"] == [
+            {"beat_time": 0.0, "sample_time": 0.0},
+            {"beat_time": 2.00005, "sample_time": 1.000025},
+            {"beat_time": 4.0, "sample_time": 2.0},
+        ]
+
+    def test_errors_when_live_ignores_remove_with_close_neighbour(self):
+        clip = FakeClip(
+            warp_markers=[(0.0, 0.0), (2.0, 1.0), (2.00005, 1.000025), (4.0, 2.0)]
+        )
         clip.ignore_remove = True
         script = _make_script(FakeSong([FakeTrack(clips=[clip])]))
         resp = _send(

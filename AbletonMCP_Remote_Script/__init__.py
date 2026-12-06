@@ -58,7 +58,7 @@ AUDIO_CLIP_PROPERTIES = ("file_path", "warping", "warp_mode", "gain",
 CLIP_TIME_TOLERANCE = 1e-3
 # Beat tolerance for matching an existing warp marker and verifying read-back.
 WARP_MARKER_TOLERANCE = 1e-4
-# Sample-time tolerance (seconds) when verifying an explicit sample_time read-back.
+# Sample-time tolerance (seconds) when verifying warp marker sample_time read-back.
 WARP_SAMPLE_TIME_TOLERANCE = 1e-3
 # Minimum beat separation from a neighbouring marker when moving a warp marker.
 WARP_MARKER_MIN_GAP = 1e-6
@@ -4621,16 +4621,26 @@ class AbletonMCP(ControlSurface):
 
         Clip.beat_to_sample_time returns sample frames, while WarpMarker.sample_time
         is in seconds of the audio file, so convert via clip.sample_rate when
-        sample_time is omitted.
+        sample_time is omitted. Returns the resolved sample_time in seconds.
         """
         if sample_time is None:
-            sample_frames = float(clip.beat_to_sample_time(float(beat_time)))
             sample_rate = float(clip.sample_rate)
-            if sample_rate <= 0.0:
+            if math.isnan(sample_rate) or math.isinf(sample_rate) or sample_rate <= 0.0:
                 raise RuntimeError("Clip has invalid sample_rate: {0}".format(sample_rate))
+            sample_frames = float(clip.beat_to_sample_time(float(beat_time)))
+            if math.isnan(sample_frames) or math.isinf(sample_frames):
+                raise RuntimeError(
+                    "Clip returned non-finite sample_frames for beat_time {0}: {1}".format(
+                        beat_time, sample_frames))
             sample_time = sample_frames / sample_rate
-        marker = self._make_warp_marker(sample_time, beat_time)
+            if math.isnan(sample_time) or math.isinf(sample_time):
+                raise RuntimeError(
+                    "Clip produced non-finite sample_time for beat_time {0}: {1}".format(
+                        beat_time, sample_time))
+        resolved_sample_time = float(sample_time)
+        marker = self._make_warp_marker(resolved_sample_time, beat_time)
         clip.add_warp_marker(marker)
+        return resolved_sample_time
 
     def _get_clip_warp_markers(self, params):
         """Read all warp markers of a warped arrangement audio clip."""
@@ -4690,21 +4700,20 @@ class AbletonMCP(ControlSurface):
                         "warp marker's sample_time {2} (at beat_time {3})".format(
                             sample_time, beat_time,
                             next_marker["sample_time"], next_marker["beat_time"]))
-            self._call_add_warp_marker(clip, beat_time, sample_time)
+            expected_sample_time = self._call_add_warp_marker(clip, beat_time, sample_time)
             yield
             after = self._read_warp_markers(clip)
             added_idx = self._find_warp_marker_index(after, beat_time)
-            if added_idx is None:
+            if len(after) != len(before) + 1 or added_idx is None:
                 raise RuntimeError(
                     "Live did not add a warp marker at beat_time {0} on clip '{1}'".format(
                         beat_time, clip_label))
             added = after[added_idx]
-            if (sample_time is not None and
-                    abs(added["sample_time"] - sample_time) > WARP_SAMPLE_TIME_TOLERANCE):
+            if abs(added["sample_time"] - expected_sample_time) > WARP_SAMPLE_TIME_TOLERANCE:
                 raise RuntimeError(
                     "Live placed warp marker at beat_time {0} with sample_time {1}, "
                     "not requested {2}".format(
-                        added["beat_time"], added["sample_time"], sample_time))
+                        added["beat_time"], added["sample_time"], expected_sample_time))
             return {
                 "track_index": track_index,
                 "track_name": track.name,
@@ -4735,6 +4744,7 @@ class AbletonMCP(ControlSurface):
                     "(existing beat_times: {2})".format(
                         beat_time, clip_label, self._format_existing_beats(before)))
             old_beat = before[idx]["beat_time"]
+            old_sample = before[idx]["sample_time"]
             target_beat = old_beat + distance
             if idx > 0:
                 prev_beat = before[idx - 1]["beat_time"]
@@ -4754,12 +4764,27 @@ class AbletonMCP(ControlSurface):
                 clip.move_warp_marker(old_beat, distance)
                 yield
             after = self._read_warp_markers(clip)
-            moved_idx = self._find_warp_marker_index(after, target_beat)
-            if moved_idx is None:
+            if len(after) != len(before):
+                raise RuntimeError(
+                    "Live did not move warp marker from beat_time {0} to {1} on clip '{2}' "
+                    "(marker count changed from {3} to {4})".format(
+                        old_beat, target_beat, clip_label, len(before), len(after)))
+            moved_marker = after[idx]
+            beat_tolerance = (
+                min(WARP_MARKER_TOLERANCE, abs(distance) / 2.0)
+                if distance != 0.0
+                else WARP_MARKER_TOLERANCE
+            )
+            if abs(moved_marker["beat_time"] - target_beat) > beat_tolerance:
                 raise RuntimeError(
                     "Live did not move warp marker from beat_time {0} to {1} on clip '{2}'".format(
                         old_beat, target_beat, clip_label))
-            moved_marker = after[moved_idx]
+            if abs(moved_marker["sample_time"] - old_sample) > WARP_SAMPLE_TIME_TOLERANCE:
+                raise RuntimeError(
+                    "Live moved warp marker from beat_time {0} to {1} on clip '{2}', "
+                    "but sample_time shifted from {3} to {4}".format(
+                        old_beat, moved_marker["beat_time"], clip_label,
+                        old_sample, moved_marker["sample_time"]))
             return {
                 "track_index": track_index,
                 "track_name": track.name,
@@ -4797,7 +4822,15 @@ class AbletonMCP(ControlSurface):
             clip.remove_warp_marker(removed["beat_time"])
             yield
             after = self._read_warp_markers(clip)
-            if self._find_warp_marker_index(after, removed["beat_time"]) is not None:
+            before_near = sum(
+                1 for marker in before
+                if abs(marker["beat_time"] - removed["beat_time"]) <= WARP_MARKER_TOLERANCE
+            )
+            after_near = sum(
+                1 for marker in after
+                if abs(marker["beat_time"] - removed["beat_time"]) <= WARP_MARKER_TOLERANCE
+            )
+            if len(after) != len(before) - 1 or after_near != before_near - 1:
                 raise RuntimeError(
                     "Live did not remove warp marker at beat_time {0} on clip '{1}'".format(
                         removed["beat_time"], clip_label))
