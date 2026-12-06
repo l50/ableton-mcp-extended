@@ -4207,12 +4207,11 @@ class AbletonMCP(ControlSurface):
                 return when if when < end else None
         return None
 
-    def _note_events(self, clip):
-        """Every note a MIDI clip plays, as (song beat, pitch, duration, velocity, mute)."""
+    def _segment_note_events(self, clip, segments, end):
+        """Notes *clip* plays across (song_start, clip_from, clip_to) segments before *end*."""
         notes = self._clip_notes(clip, -MAX_ARRANGEMENT_TIME, 2 * MAX_ARRANGEMENT_TIME)
-        end = clip.end_time
         events = []
-        for song, clip_from, clip_to in self._clip_segments(clip):
+        for song, clip_from, clip_to in segments:
             for note in notes:
                 when = song + (note["start_time"] - clip_from)
                 if clip_from <= note["start_time"] < clip_to and when < end:
@@ -4222,6 +4221,10 @@ class AbletonMCP(ControlSurface):
                 raise ValueError("Clip '{0}' plays more than {1} notes; too many to "
                                  "verify".format(clip.name, self.MAX_NOTE_EVENTS))
         return sorted(events)
+
+    def _note_events(self, clip):
+        """Every note a MIDI clip plays, as (song beat, pitch, duration, velocity, mute)."""
+        return self._segment_note_events(clip, self._clip_segments(clip), clip.end_time)
 
     def _clip_reply(self, track, clip):
         """A clip's info, with its current index on the track."""
@@ -4740,12 +4743,14 @@ class AbletonMCP(ControlSurface):
     def _window_room(clip, window):
         """Beats an unlooped copy can span while _apply_windows moves it to *window*.
 
-        It never reaches past the larger of its current and its new loop end; an
-        unwarped clip's seconds are bounded by Live's fastest tempo.
+        Accounts for negative clip starts, the clip's current arrangement span,
+        and Live's fastest tempo when the clip is unwarped audio.
         """
         units = MAX_TEMPO_BPM / 60.0 if clip.is_audio_clip and not clip.warping else 1.0
-        return max(clip.loop_end, window["loop_end"], clip.end_marker,
-                   window["end_marker"]) * units
+        max_end = max(clip.loop_end, window["loop_end"], clip.end_marker, window["end_marker"])
+        min_start = min(0.0, clip.loop_start, window["loop_start"],
+                        clip.start_marker, window["start_marker"])
+        return max(clip.end_time - clip.start_time, (max_end - min_start) * units)
 
     @staticmethod
     def _plays_once(clip, span):
@@ -4800,12 +4805,13 @@ class AbletonMCP(ControlSurface):
             keys.append("length")
         return expected, keys
 
-    def _comp_events(self, piece, shift):
-        """The notes a MIDI piece plays, as song-time events at its new place."""
-        return sorted((round(event[0] + shift, 6),) + event[1:]
-                      for event in self._note_events(piece["clip"])
-                      if piece["start"] - CLIP_TIME_TOLERANCE <= event[0] <
-                      piece["end"] - CLIP_TIME_TOLERANCE)
+    def _comp_events(self, piece, song_start):
+        """The notes a MIDI piece plays, as song-time events starting at *song_start*."""
+        clip_from = piece["window"]["loop_start"]
+        clip_to = piece["window"]["loop_end"]
+        return self._segment_note_events(
+            piece["clip"], [(song_start, clip_from, clip_to)],
+            song_start + (clip_to - clip_from))
 
     @staticmethod
     def _range_overlaps(clip, low, high):
@@ -4832,12 +4838,12 @@ class AbletonMCP(ControlSurface):
                          if not self._range_overlaps(clip, low, high)]
             for piece in pieces:
                 if piece["clip"].is_midi_clip:
-                    piece["events"] = self._comp_events(piece, shift)
+                    piece["events"] = self._comp_events(piece, piece["start"] + shift)
 
             # 1. Stage the pieces and the backups past the end of the track.
             staging = self._staging_time(track, high)
             staged, backups = [], []
-            known = list(track.arrangement_clips)
+            initial = list(track.arrangement_clips)
             try:
                 for piece in pieces:
                     piece["staged"] = self._stage_take(track, piece["clip"], staging)
@@ -4849,11 +4855,10 @@ class AbletonMCP(ControlSurface):
                     backup, _ = self._duplicate_arrangement_clip(track, clip, staging, reserved)
                     backups.append((backup, snap, clip_start, clip_end))
                     staging += reserved + STAGING_GAP_BEATS
-                known += staged + [b[0] for b in backups]
+                known = initial + staged + [b[0] for b in backups]
                 extra = [c for c in track.arrangement_clips
                          if not any(c == other for other in known)]
                 if extra:
-                    staged += extra
                     raise RuntimeError("Live made {0} clip(s) it was not asked for".format(
                         len(extra)))
                 yield
@@ -4868,9 +4873,8 @@ class AbletonMCP(ControlSurface):
                     if self._warp_points(piece["staged"]) != self._warp_points(piece["clip"]):
                         wrong.append("copy of '{0}': its warp markers differ from the "
                                      "take's".format(piece["source"]["name"]))
-                    if "events" in piece and self._note_events(piece["staged"]) != [
-                            (round(e[0] - shift - piece["start"] + piece["staged"].start_time,
-                                   6),) + e[1:] for e in piece["events"]]:
+                    if "events" in piece and self._note_events(piece["staged"]) != \
+                            self._comp_events(piece, piece["staged"].start_time):
                         wrong.append("copy of '{0}': its notes differ from the take's".format(
                             piece["source"]["name"]))
                 for backup, snap, _, _ in backups:
@@ -4883,8 +4887,9 @@ class AbletonMCP(ControlSurface):
                     raise RuntimeError("Live did not stage the comp as asked: " +
                                        "; ".join(wrong))
             except Exception as e:
-                for clip in staged + [b[0] for b in backups]:
-                    self._delete_if_present(track, clip)
+                for clip in list(track.arrangement_clips):
+                    if not any(clip == old for old in initial):
+                        self._delete_if_present(track, clip)
                 yield
                 raise RuntimeError("{0}. The main lane was not changed".format(e))
 
@@ -4900,7 +4905,6 @@ class AbletonMCP(ControlSurface):
                 yield
                 for piece in pieces:
                     track.delete_clip(piece["staged"])
-                staged = []
                 yield
                 for clip in list(track.arrangement_clips):
                     if any(clip == other for other in placed) or \
@@ -4921,8 +4925,7 @@ class AbletonMCP(ControlSurface):
                     raise RuntimeError("Live's comp differs from what was asked: " +
                                        "; ".join(wrong))
             except Exception as e:
-                restored = yield from self._restore_comp(track, staged, placed, backups,
-                                                         low, high)
+                restored = yield from self._restore_comp(track, backups, untouched)
                 raise RuntimeError("{0}. {1}".format(e, restored))
             for backup, _, _, _ in backups:
                 track.delete_clip(backup)
@@ -5040,20 +5043,15 @@ class AbletonMCP(ControlSurface):
                 len(main), known))
         return wrong
 
-    def _restore_comp(self, track, staged, placed, backups, low, high):
+    def _restore_comp(self, track, backups, untouched):
         """Put the main lane back from the backups after a failed comp; a step generator.
 
         Returns a sentence saying what was done, for the error message.
         """
         try:
-            spans = [(low, high)] + [(start, end) for _, _, start, end in backups]
-            keep = [b[0] for b in backups]
-            for clip in staged:
-                self._delete_if_present(track, clip)
+            keep = [b[0] for b in backups] + [clip for clip, _, _ in untouched]
             for clip in list(track.arrangement_clips):
-                if any(clip == other for other in keep):
-                    continue
-                if any(self._range_overlaps(clip, a, b) for a, b in spans):
+                if not any(clip == other for other in keep):
                     track.delete_clip(clip)
             yield
             for backup, snap, start, end in backups:

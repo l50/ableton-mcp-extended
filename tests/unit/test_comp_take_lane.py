@@ -306,6 +306,23 @@ class TestSubRange:
         assert [e[:2] for e in script._note_events(new)] == [(12.5, 38), (16.0, 43)]
         assert result["clip"]["is_midi"] is True
 
+    def test_midi_notes_within_tolerance_of_piece_boundaries_match_half_open_window(self):
+        whole_notes = [note(36, 0.0), note(40, 15.9995)]
+        whole_clip = LiveClip("Whole", start_time=8.0, length=16.0, notes=whole_notes)
+        track = CompTrack("Keys", clips=[])
+        track.take_lanes = [Lane("Take", [whole_clip])]
+        script, _ = comp(track, lane_index=0, start_time=8.0, end_time=24.0)
+        assert [e[:2] for e in script._note_events(track.arrangement_clips[0])] == [
+            (8.0, 36), (23.9995, 40)]
+
+        sub_notes = [note(36, 3.9995), note(38, 4.0), note(43, 11.9995), note(45, 12.0)]
+        sub_clip = LiveClip("Sub", start_time=8.0, length=16.0, notes=sub_notes)
+        track2 = CompTrack("Keys", clips=[])
+        track2.take_lanes = [Lane("Take", [sub_clip])]
+        script2, _ = comp(track2, lane_index=0, start_time=12.0, end_time=20.0)
+        assert [e[:2] for e in script2._note_events(track2.arrangement_clips[0])] == [
+            (12.0, 38), (19.9995, 43)]
+
 
 def record_window_calls(clip, calls):
     """Record the order in which a clip's loop range and markers are set."""
@@ -503,6 +520,81 @@ class TestFailures:
                 {"track_index": 0, "lane_index": 1, "start_time": 8.0, "end_time": 24.0}),
                 track)
 
+    def test_stage_take_failure_after_clip_creation_removes_orphan(self):
+        lane_clip = LiveClip("Keys", start_time=8.0, length=16.0, notes=[note(36, 4.0)])
+        track = CompTrack("Keys", clips=[LiveClip("Old", 0.0, 32.0)])
+        track.take_lanes = [Lane("Take", [lane_clip])]
+        before = main_state(track)
+        track.on_create = lambda clip: setattr(
+            clip, "set_notes", MagicMock(side_effect=RuntimeError("notes refused")))
+        with pytest.raises(RuntimeError, match="notes refused.*main lane was not changed"):
+            comp(track, lane_index=0)
+        assert main_state(track) == before
+
+    def test_stage_take_multiple_clips_created_removes_orphans(self):
+        track = recorded_track()
+        before = main_state(track)
+        real_create = track._create_audio
+
+        def create_two(file_path, position):
+            real_create(file_path, position)
+            real_create(file_path, position)
+
+        track.create_audio_clip = MagicMock(side_effect=create_two)
+        with pytest.raises(RuntimeError, match="did not make one copy.*main lane was not changed"):
+            comp(track)
+        assert main_state(track) == before
+
+    def test_backup_created_at_unexpected_beat_is_removed(self):
+        track = recorded_track()
+        before = main_state(track)
+        real_dup = track._duplicate
+
+        def misplaced_backup(clip, destination_time):
+            real_dup(clip, destination_time + 5.0)
+
+        track.duplicate_clip_to_arrangement = MagicMock(side_effect=misplaced_backup)
+        with pytest.raises(RuntimeError, match="did not create the copy.*main lane was not "
+                                               "changed"):
+            comp(track)
+        assert main_state(track) == before
+
+    def test_restore_removes_placed_copy_that_moved_outside_comp_range(self):
+        track = recorded_track()
+        before, lanes = main_state(track), lane_state(track)
+        real_commit = track.commit
+
+        def drift_placed():
+            real_commit()
+            for clip in track.arrangement_clips:
+                if clip.name == "Take 2" and abs(clip.start_time - 8.0) < 1e-6:
+                    clip.start_time = 60.0
+                    track._sort()
+
+        track.commit = drift_placed
+        with pytest.raises(RuntimeError, match="starts at beat 60.0, not 8.0.*put back as it "
+                                               "was"):
+            comp(track)
+        assert main_state(track) == before
+        assert lane_state(track) == lanes
+
+    def test_restore_removes_placed_copy_shorter_than_tolerance_at_edge(self):
+        track = recorded_track(main=[])
+        before = main_state(track)
+        real_commit = track.commit
+
+        def shrink_placed():
+            real_commit()
+            for clip in track.arrangement_clips:
+                if clip.name == "Take 2" and abs(clip.start_time - 8.0) < 1e-6:
+                    clip._committed["loop_end"] = clip._committed["loop_start"] + 0.0005
+                    clip._committed["end_marker"] = clip._committed["start_marker"] + 0.0005
+
+        track.commit = shrink_placed
+        with pytest.raises(RuntimeError, match="put back as it was"):
+            comp(track)
+        assert main_state(track) == before
+
 
 class TestDispatch:
     def test_comp_is_a_main_thread_stepped_command(self):
@@ -669,3 +761,55 @@ class TestStagingChecks:
                                          "end_marker": 32.0}, "placed": placed}
         wrong = script._comp_mismatches(track, [piece], [], [], 8.0, 24.0, 0.0, [])
         assert wrong == ["the copy of 'Take 2' has other warp markers than the take"]
+
+    def test_staging_room_prevents_overlap_for_negative_midi_loop_start(self):
+        lane_clip = LiveClip("Neg", start_time=8.0, length=16.0, loop=(-32.0, -16.0),
+                             notes=[note(36, -30.0), note(40, -18.0)])
+        track = CompTrack("Keys", clips=[LiveClip("Old", 0.0, 32.0)])
+        track.take_lanes = [Lane("Take", [lane_clip])]
+        script = make_script(song=types.SimpleNamespace(tracks=[track], return_tracks=[]))
+        steps = script._comp_take_lane_region(
+            {"track_index": 0, "lane_index": 0, "start_time": 8.0, "end_time": 24.0})
+        while True:
+            try:
+                next(steps)
+            except StopIteration:
+                break
+            track.commit()
+            clips = sorted(track.arrangement_clips, key=lambda c: c.start_time)
+            for first, second in zip(clips, clips[1:]):
+                assert first.end_time <= second.start_time + 1e-9, (
+                    (first.name, first.start_time, first.end_time),
+                    (second.name, second.start_time, second.end_time))
+        placed = inside(track, 8.0, 24.0)[0]
+        assert (placed.loop_start, placed.loop_end) == (-32.0, -16.0)
+        assert [e[:2] for e in script._note_events(placed)] == [(10.0, 36), (22.0, 40)]
+
+    def test_staging_room_prevents_overlap_for_unwarped_audio_switched_to_warped(self):
+        class LateWarpClip(StrictClip):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._committed["warping"] = self.warping
+
+            def commit(self):
+                super().commit()
+                self._committed["warping"] = self.warping
+
+            @property
+            def units(self):
+                return 0.5 if self.is_audio_clip and not self._committed["warping"] else 1.0
+
+        track = recorded_track()
+
+        def create_unwarped(file_path, position):
+            clip = LateWarpClip(file_path.rsplit("/", 1)[-1][:-4], start_time=position,
+                                length=120.0, midi=False, warping=False, loop=(0.0, 60.0))
+            clip.file_path = file_path
+            track._add(clip)
+
+        track.create_audio_clip = MagicMock(side_effect=create_unwarped)
+        comp(track)
+        assert main_state(track) == [
+            ("Old A", 0.0, 8.0, 0.0, 8.0, "/Samples/Old A.wav"),
+            ("Take 2", 8.0, 24.0, 16.0, 32.0, RECORDING),
+            ("Old C", 24.0, 32.0, 4.0, 12.0, "/Samples/Old C.wav")]
