@@ -79,6 +79,7 @@ MODIFYING_COMMANDS = (
     "set_tracks_state",
     "sample_automation",
     "set_take_lane_name",
+    "comp_take_lane_region",
     "load_set_track",
 )
 

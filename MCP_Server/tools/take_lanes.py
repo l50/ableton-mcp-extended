@@ -1,13 +1,16 @@
-"""Take lane tools: list a track's take lanes, delete a take-lane clip or an empty lane.
+"""Take lane tools: list a track's take lanes, comp a region onto the main lane, and
+delete a take-lane clip or an empty lane.
 
-Listing goes through the Remote Script and changes nothing. Deleting drives Live's
-own UI (see live_take_lane_delete.py), because Live's script API cannot delete a take
-lane and ``Track.delete_clip`` removes a main-lane clip when given a take-lane clip.
+Listing and comping go through the Remote Script; listing changes nothing. Deleting
+drives Live's own UI (see live_take_lane_delete.py), because Live's script API cannot
+delete a take lane and ``Track.delete_clip`` removes a main-lane clip when given a
+take-lane clip.
 The delete tools reply with a JSON object, failures included.
 """
 
 import json
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -41,7 +44,7 @@ def _reply_indices(value: Any) -> Any:
     return value
 
 
-def _send(command: str, params: dict[str, int]) -> str:
+def _send(command: str, params: dict[str, Any]) -> str:
     result = connection.get_ableton_connection().send_command(command, params)
     return json.dumps(_reply_indices(result))
 
@@ -51,11 +54,78 @@ def list_take_lanes(ctx: Context, track_index: int) -> str:
     """List a track's take lanes, including empty lanes and each lane's clips.
 
     Track, lane and clip indices are 1-based. Each clip has name, start and
-    end (absolute quarter-note beats), and file (audio path, null for MIDI).
-    The main arrangement lane is excluded. Re-list after deleting material:
-    lane and clip indices shift when items are removed.
+    end (absolute quarter-note beats), start_marker and end_marker (the part
+    of the clip's source that plays, in beats, or seconds for unwarped
+    audio), warping (null for MIDI) and file (the clip's own audio path,
+    null for MIDI). The main arrangement lane is excluded. Re-list after
+    deleting material: lane and clip indices shift when items are removed.
     """
     return _send("get_take_lanes", {"track_index": _index(track_index, "track_index")})
+
+
+def _beats(value: float, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{field} must be a number of beats")
+    return float(value)
+
+
+@ableton_tool("comping a take-lane region")
+def comp_take_lane_region(
+    ctx: Context,
+    track_index: int,
+    lane_index: int,
+    start_time: float,
+    end_time: float,
+    shift_beats: float = 0.0,
+) -> str:
+    """Copy a time range of one take lane onto the main lane, as Live's comping does.
+
+    The take lane is left as it was. Each take-lane clip the range touches
+    is copied, narrowed to its part of the range. The copy is a new clip made
+    from the take's own audio file (or with its notes), as Live's comping
+    does, given the take's warping, warp mode, gain and pitch; it must come
+    out with the take's warp markers. Nothing is rendered. Live's
+    duplicate call is not used: given a take-lane clip it copies main-lane
+    clips instead. On the main lane, clips inside the range are
+    replaced, and clips across its edges are trimmed to the parts outside it,
+    not deleted. Where the lane has no clip inside the range, the main lane
+    is left empty there. The copies and backups of the main-lane clips are
+    built and checked past the end of the track before the main lane changes;
+    if the result reads back wrong, the main lane is put back as it was.
+
+    Parameters:
+    - track_index: Track number (1-based).
+    - lane_index: Take lane number (1-based), as list_take_lanes numbers them.
+    - start_time: Range start, in song beats (quarter notes from the song start).
+    - end_time: Range end, in song beats; must be after start_time.
+    - shift_beats: Beats to move the copied range on the main lane (default 0:
+      the main lane gets the take at the same time it was recorded).
+
+    Refused before anything changes: an index out of range, an empty or
+    inverted range, a range in which the lane has no clip, a range that would
+    land outside the song, a looped take-lane clip whose loop repeats, and any
+    comp while Live is recording in the Arrangement. Live may be playing.
+
+    Returns JSON: {track_index, track, lane_index, lane, start_time, end_time,
+    shift_beats, destination_start, destination_end, clips, clip?, replaced,
+    trimmed, take_lanes_unchanged}. clips holds each new main-lane clip
+    (clip_index on the main lane, start_time, end_time, start_marker,
+    end_marker, file_path, warping, ...) with its source take-lane clip;
+    clip repeats it when there is exactly one. replaced lists the main-lane
+    clips removed; trimmed lists those cut back, with the beats each kept.
+    """
+    params = {
+        "track_index": _index(track_index, "track_index"),
+        "lane_index": _index(lane_index, "lane_index"),
+        "start_time": _beats(start_time, "start_time"),
+        "end_time": _beats(end_time, "end_time"),
+        "shift_beats": _beats(shift_beats, "shift_beats"),
+    }
+    if params["start_time"] < 0:
+        raise ValueError("start_time must not be negative")
+    if params["end_time"] <= params["start_time"]:
+        raise ValueError("end_time must be after start_time")
+    return _send("comp_take_lane_region", params)
 
 
 def _run(action: str, call: Callable[..., dict[str, Any]], *args: Any) -> str:
