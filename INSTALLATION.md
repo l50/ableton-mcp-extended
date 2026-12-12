@@ -92,7 +92,15 @@ Same would apply if you want to install the UDP version of Ableton MCP server. C
 
 ### Updating the Remote Script
 
-When you pull a newer version, copy the new `__init__.py` over the old one, then:
+The server warns at connect when the Remote Script in Live is older than it needs, and names the tools that will not work (see [Updating the Remote Script](README.md#updating-the-remote-script) in the README). On macOS, update it from the checkout with:
+
+```bash
+python3 MCP_Server/install_remote_script.py
+```
+
+That installs into `~/Music/Ableton/User Library/Remote Scripts/AbletonMCP/`, keeps the old copy as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes `__pycache__` and prints what changed. Pass `--user-library PATH` for another User Library, or `--script-dir DIR` for the `AbletonMCP` folder Live actually loads (for example `~/Library/Preferences/Ableton/Live [Version]/User Remote Scripts/AbletonMCP`). While Live is running it refuses unless you add `--confirm-live-running`. Restart Live afterwards.
+
+To update by hand, copy the new `__init__.py` over the old one, then:
 
 1. **Delete the `__pycache__` folder** inside your installed `AbletonMCP` folder (and inside `AbletonMCP_UDP` if you use it). Live caches the compiled script there and can keep loading the stale `.pyc` instead of your new file.
 2. **Quit and restart Ableton Live** so it loads the new script.

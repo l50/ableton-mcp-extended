@@ -3,7 +3,9 @@ from __future__ import absolute_import, print_function, unicode_literals
 
 from _Framework.ControlSurface import ControlSurface
 import socket
+import hashlib
 import json
+import os
 import math
 import os
 import threading
@@ -52,6 +54,24 @@ MAIN_THREAD_COMMANDS = (
     "set_take_lane_name", "comp_take_lane_region",
     "load_set_track",
     "back_to_arrangement",
+)
+
+# Commands that only read Live's state and run on the socket thread. Together
+# with MAIN_THREAD_COMMANDS they are every command this script handles, which
+# get_capabilities reports so the MCP server can tell which of its tools this
+# copy of the script supports. tests/unit/test_remote_script_capabilities.py
+# checks that the two lists name exactly the commands _process_command handles.
+READ_COMMANDS = (
+    "get_capabilities",
+    "get_session_info", "get_track_info", "get_track_routing_options",
+    "get_recording_status", "get_selected_track", "get_take_lanes",
+    "get_detail_clip_identity", "list_tracks",
+    "get_cpu_load", "get_output_meters", "get_track_volume",
+    "get_browser_item", "get_browser_categories", "get_browser_items",
+    "get_browser_tree", "get_browser_items_at_path", "get_set_tracks",
+    "get_arrangement_info", "get_cue_points", "get_automation_parameter",
+    "get_arrangement_clip_notes", "get_clip_warp_markers",
+    "get_device_parameters", "get_chain_info", "get_drum_pad_info",
 )
 
 # Audio clip settings a copy or move must carry over from its source.
@@ -290,7 +310,9 @@ class AbletonMCP(ControlSurface):
         
         try:
             # Route the command to the appropriate handler
-            if command_type == "get_session_info":
+            if command_type == "get_capabilities":
+                response["result"] = self._get_capabilities()
+            elif command_type == "get_session_info":
                 response["result"] = self._get_session_info()
             elif command_type == "get_track_info":
                 track_index = params.get("track_index", 0)
@@ -777,6 +799,27 @@ class AbletonMCP(ControlSurface):
         return overlapped
 
     # Command implementations
+
+    def _get_capabilities(self):
+        """Report the commands this script handles and which file Live loaded.
+
+        The MCP server compares the commands with the ones its tools send,
+        so it can warn about an outdated copy of this script at connect time.
+        """
+        path = os.path.abspath(__file__)
+        if path.endswith((".pyc", ".pyo")):
+            path = path[:-1]
+        digest = None
+        try:
+            with open(path, "rb") as source:
+                digest = hashlib.sha256(source.read()).hexdigest()
+        except (IOError, OSError):
+            pass
+        return {
+            "commands": sorted(set(READ_COMMANDS + MAIN_THREAD_COMMANDS)),
+            "script_path": path,
+            "script_sha256": digest,
+        }
 
     def _get_session_info(self):
         """Get information about the current session"""

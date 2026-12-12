@@ -5,7 +5,9 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from MCP_Server import remote_script_compat
 from MCP_Server.app import mcp
+from MCP_Server.connection import StaleRemoteScriptError
 
 logger = logging.getLogger(__name__)
 
@@ -21,13 +23,19 @@ def ableton_tool(
     error reported by Live) is logged and returned as the text
     ``"Error <action>: <message>"``, or as ``format_error(exc)`` when given.
     The tool's name, parameters and description come from the function.
+    When the Remote Script Live loaded is known to lack a command the tool
+    needs, the tool is refused before it sends anything.
     """
 
     def decorator(fn: Callable[..., str]) -> Callable[..., str]:
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> str:
             try:
-                return fn(*args, **kwargs)
+                with remote_script_compat.running_tool(fn.__name__):
+                    refused = remote_script_compat.refusal(fn.__name__)
+                    if refused:
+                        raise StaleRemoteScriptError(refused)
+                    return fn(*args, **kwargs)
             except Exception as e:
                 logger.error("Error %s: %s", action, e)
                 if format_error is not None:
