@@ -458,7 +458,15 @@ def warning_text(report: ScriptReport) -> str | None:
         parts.append(f"These tools will not work: {', '.join(broken)}.")
     if doubtful:
         parts.append(f"These may not work: {', '.join(doubtful)}.")
-    parts.append(f"Run `{update_command(report)}` and restart Live.")
+    where_to = (
+        ""
+        if report.path
+        else (
+            " (with --script-dir <folder> if Live loads AbletonMCP from somewhere other than "
+            "the User Library, such as its app bundle)"
+        )
+    )
+    parts.append(f"Run `{update_command(report)}`{where_to} and restart Live.")
     return " ".join(parts)
 
 

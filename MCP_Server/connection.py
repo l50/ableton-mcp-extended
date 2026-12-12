@@ -211,13 +211,14 @@ class AbletonConnection:
                 logger.info("Response parsed, status: %s", response.get("status", "unknown"))
 
                 if response.get("status") == "error":
-                    logger.error("Ableton error: %s", response.get("message"))
                     if remote_script_compat.is_unknown_command(
                         response.get("message"), command_type
                     ):
+                        logger.info("The Remote Script does not handle %s", command_type)
                         raise StaleRemoteScriptError(
                             remote_script_compat.note_unknown_command(command_type)
                         )
+                    logger.error("Ableton error: %s", response.get("message"))
                     raise LiveCommandError(response.get("message", "Unknown error from Ableton"))
 
                 if is_modifying:

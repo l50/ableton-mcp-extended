@@ -167,7 +167,9 @@ def test_stale_script_warns_once_at_connect_naming_the_tools(live, caplog):
                  "duplicate_track", "load_set_track", "back_to_arrangement"):
         assert tool in text
     assert "may not work" not in text
-    assert f"Run `python3 {remote_script_compat.INSTALLER_PATH}` and restart Live." in text
+    assert f"Run `python3 {remote_script_compat.INSTALLER_PATH}` (with --script-dir <folder> " \
+        "if Live loads AbletonMCP from somewhere other than the User Library, such as its " \
+        "app bundle) and restart Live." in text
 
 
 @pytest.mark.parametrize(
@@ -220,7 +222,15 @@ def test_script_lacking_a_command_it_reports_is_named(live, caplog):
     assert "Remote Script Live loaded (/Live/MIDI Remote Scripts/AbletonMCP/__init__.py)" in text
     assert "predates" not in text
     assert "These tools will not work: freeze_tracks, select_track, unfreeze_tracks." in text
-    assert "--script-dir '/Live/MIDI Remote Scripts/AbletonMCP'" in text
+    assert text.endswith("--script-dir '/Live/MIDI Remote Scripts/AbletonMCP'` and restart Live.")
+
+
+def test_probe_replies_are_not_logged_as_errors(live, caplog):
+    live(STALE_2026_12_05)
+    with caplog.at_level(logging.INFO):
+        connection.get_ableton_connection()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "The Remote Script does not handle get_capabilities" in caplog.text
 
 
 def test_live_restart_with_updated_script_clears_the_warning(live, caplog):
