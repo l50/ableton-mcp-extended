@@ -4450,8 +4450,9 @@ class AbletonMCP(ControlSurface):
         lanes = list(track.take_lanes)
         index = params.get("lane_index")
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(lanes):
-            raise IndexError("Take lane index {0} out of range (the track has {1})".format(
-                index, len(lanes)))
+            # Lane numbers in messages are 1-based, matching the MCP tool's lane_index.
+            raise IndexError("Take lane {0} out of range (the track has {1})".format(
+                index + 1 if isinstance(index, int) else index, len(lanes)))
         path = params.get("file_path")
         if not isinstance(path, str) or not os.path.isfile(path):
             raise ValueError("Audio file does not exist: {0}".format(path))
@@ -4472,7 +4473,7 @@ class AbletonMCP(ControlSurface):
                  if item.end_time > position + CLIP_TIME_TOLERANCE]
         if later:
             raise ValueError("Take lane {0} has clips ending after position {1} ({2}); the imported "
-                             "file would overwrite them".format(index, position, ", ".join(later)))
+                             "file would overwrite them".format(index + 1, position, ", ".join(later)))
         clip = lane.create_audio_clip(path, position)
         if clip is None:
             raise RuntimeError("Live did not return the created take-lane clip; inspect get_take_lanes")

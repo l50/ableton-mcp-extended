@@ -114,8 +114,17 @@ def test_lane_clip_after_position_refused(target, existing):
     reply = command(target.script, 'create_take_lane_audio_clip', **target.params)
     assert reply['status'] == 'error', reply
     assert 'Earlier take' in reply['message']
+    # The MCP tool numbers lanes from 1, so zero-based lane 2 is "Take lane 3".
+    assert reply['message'].startswith('Take lane 3 ')
     target.lane.create_audio_clip.assert_not_called()
     assert target.lane.arrangement_clips == [kept]
+
+
+def test_lane_out_of_range_reports_one_based(target):
+    # Three lanes exist; the tool's lane 4 arrives as zero-based 3.
+    reply = command(target.script, 'create_take_lane_audio_clip', **dict(target.params, lane_index=3))
+    assert reply['status'] == 'error'
+    assert 'Take lane 4 out of range (the track has 3)' in reply['message']
 
 
 def test_lane_clip_before_position_allowed(target):
