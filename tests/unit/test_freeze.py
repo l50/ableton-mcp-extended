@@ -177,7 +177,11 @@ def test_recording_starts_before_press_closes_menu():
 
 def test_missing_freeze_capability_refuses():
     out, _, menu = execute([track(can_be_frozen=None)])
-    assert not out["ok"] and "can_be_frozen unavailable" in out["stopped"] and not menu.opens
+    assert not out["ok"] and not menu.opens
+    assert out["stopped"].startswith(
+        "freeze_tracks needs a newer AbletonMCP Remote Script: the copy Live loaded lacks "
+        "the can_be_frozen track field. Run `python3 "
+    )
 
 
 def test_unfrozen_is_skipped():

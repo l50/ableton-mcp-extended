@@ -4,7 +4,7 @@ import json
 
 from mcp.server.fastmcp import Context
 
-from MCP_Server import connection
+from MCP_Server import connection, remote_script_compat
 from MCP_Server.tools.base import ableton_tool
 
 
@@ -51,3 +51,19 @@ def set_ableton_view(ctx: Context, view: str = "Arranger") -> str:
     """
     connection.get_ableton_connection().send_command("set_view", {"view_name": view})
     return f"Switched to {view} view"
+
+
+@ableton_tool("getting server info")
+def get_server_info(ctx: Context) -> str:
+    """Check the AbletonMCP Remote Script loaded in Live against this server.
+
+    Asks the Remote Script which commands it handles and returns JSON:
+    {server: {repository, remote_script_sha256}, remote_script:
+    {reports_commands, path, sha256, matches_server_copy, command_count},
+    stale, tools_not_working, tools_may_not_work, update_command, warning}.
+    Call it before relying on a tool when the Remote Script may be out of
+    date; tools_not_working lists tools that will fail until the Remote
+    Script is updated with update_command and Live is restarted.
+    """
+    report = remote_script_compat.check(connection.get_ableton_connection())
+    return json.dumps(remote_script_compat.server_info(report), indent=2)

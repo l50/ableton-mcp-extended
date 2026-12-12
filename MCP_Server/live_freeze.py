@@ -7,7 +7,7 @@ import subprocess
 import time
 from typing import Any
 
-from MCP_Server import connection, live_ui_state
+from MCP_Server import connection, live_ui_state, remote_script_compat
 
 
 class FreezeError(Exception):
@@ -130,6 +130,7 @@ def run(
     the caller's ``live_ui_state.claim_ui`` token, which the UI guard accepts.
     """
     result: dict[str, Any] = {"ok": False, "results": [], "stopped": None}
+    tool = "freeze_tracks" if freeze else "unfreeze_tracks"
     menu = menu or Menu()
     guard = guard or (lambda: live_ui_state.require_safe_to_drive(claim=claim))
 
@@ -184,6 +185,9 @@ def run(
             progress(len(result["results"]), len(track_indices), dict(item))
 
     try:
+        refused = remote_script_compat.refusal(tool, live)
+        if refused:
+            raise FreezeError(refused)
         if not isinstance(track_indices, list) or any(
             type(i) is not int or i < 1 for i in track_indices
         ):
@@ -238,7 +242,9 @@ def run(
                 reason = "group track"
             elif freeze:
                 if row.get("can_be_frozen") is None:
-                    raise FreezeError("can_be_frozen unavailable; update the Remote Script")
+                    raise FreezeError(
+                        remote_script_compat.stale_message(tool, ["the can_be_frozen track field"])
+                    )
                 if not row["can_be_frozen"]:
                     reason = "Live reports track cannot be frozen"
                 elif row.get("arrangement_clip_count") == 0 and not any(

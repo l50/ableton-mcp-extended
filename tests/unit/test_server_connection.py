@@ -25,7 +25,13 @@ if "MCP_Server.server" not in sys.modules:
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from MCP_Server import server  # noqa: E402
-from MCP_Server import app, connection, plugin_discovery, supervisor  # noqa: E402
+from MCP_Server import (  # noqa: E402
+    app,
+    connection,
+    plugin_discovery,
+    remote_script_compat,
+    supervisor,
+)
 
 
 class _FakeSocket:
@@ -258,6 +264,8 @@ class _FakeConnection:
         return _FakeConnection.connect_results.pop(0) if _FakeConnection.connect_results else True
 
     def send_command(self, command_type, params=None):
+        if command_type == "get_capabilities":
+            return {"commands": sorted(set().union(*remote_script_compat.TOOL_COMMANDS.values()))}
         assert command_type == "get_session_info"
         if _FakeConnection.validate_errors:
             err = _FakeConnection.validate_errors.pop(0)

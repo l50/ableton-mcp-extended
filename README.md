@@ -129,6 +129,8 @@ pip install -e .
 2. Create folder: `AbletonMCP`
 3. Copy `AbletonMCP_Remote_Script/__init__.py` into this folder
 
+On macOS, `python3 MCP_Server/install_remote_script.py` does steps 2 and 3 for you (see [Updating the Remote Script](#updating-the-remote-script)).
+
 ### 3. **Configure Ableton**
 1. Open Ableton Live
 2. Go to **Preferences** → **Link, Tempo & MIDI**
@@ -179,6 +181,28 @@ graph TB
 3. The MCP Server (started by `MCP_Server/server.py`; the tools live in `MCP_Server/tools/`) receives the tool call and constructs a specific JSON command.
 4. The Ableton Remote Script (__init__.py), running inside Live, receives the JSON command via a socket connection.
 5. The Remote Script executes the command using the official Ableton Live API, making the change in your session instantly.
+
+---
+
+## Updating the Remote Script
+
+The Remote Script in Live is a copy, so it falls behind whenever you pull a newer server. When the server connects to Live it asks the script which commands it handles (`get_capabilities`) and logs one warning naming the tools that will not work, with the command to run. Each of those tools then fails with the same message, after asking the script again (so a tool works as soon as Live restarts with the updated script) and before it sends the command the script lacks:
+
+```
+select_track needs a newer AbletonMCP Remote Script: the copy Live loaded lacks select_track. Run `python3 /path/to/ableton-mcp-extended/MCP_Server/install_remote_script.py` and restart Live.
+```
+
+A script from before `get_capabilities` cannot list its commands. The server then sends a few read-only commands, which change nothing in Live, to work out which earlier version of the script it is, and names the tools that version lacks. `get_server_info` returns both sides: the path and SHA-256 of the script Live loaded (scripts with `get_capabilities` report them), whether it matches this checkout's copy, the tools that will not work, and the update command.
+
+To update, run this from the checkout and restart Live:
+
+```bash
+python3 MCP_Server/install_remote_script.py
+```
+
+It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scripts/AbletonMCP/`, keeps the old copy next to it as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes that folder's `__pycache__`, and prints the line counts, the commands added and removed, and where the backup went. Options:
+
+- `--user-library PATH`: the User Library to install into (default `~/Music/Ableton/User Library`; `~/Documents/Ableton/User Library` on Windows).
 
 ---
 

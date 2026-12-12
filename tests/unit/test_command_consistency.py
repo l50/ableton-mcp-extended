@@ -39,7 +39,13 @@ sys.modules.setdefault("_Framework.ControlSurface", _cs_module)
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from AbletonMCP_Remote_Script import MAIN_THREAD_COMMANDS  # noqa: E402
-from MCP_Server import connection, live_export, plugin_discovery, tools  # noqa: E402
+from MCP_Server import (  # noqa: E402
+    connection,
+    live_export,
+    plugin_discovery,
+    remote_script_compat,
+    tools,
+)
 
 _PLACEHOLDERS = {int: 1, float: 1.0, str: "x", bool: True}
 
@@ -222,6 +228,24 @@ def _commands_the_delete_module_sends():
     )
     assert lane_reply["ok"] is True, lane_reply
     return module, {name for name, _ in model.calls}
+
+
+def test_every_command_a_tool_sends_is_in_its_tool_commands_entry(sent_by_tool):
+    unlisted = {
+        name: sorted(set(commands) - set(remote_script_compat.TOOL_COMMANDS.get(name, ()))
+                     - {remote_script_compat.HANDSHAKE_COMMAND})
+        for name, commands in sent_by_tool.items()
+    }
+    unlisted = {name: commands for name, commands in unlisted.items() if commands}
+    assert not unlisted, (
+        "Add these commands to the tools' remote_script_compat.TOOL_COMMANDS entries, "
+        "so a Remote Script without them is reported: {0}".format(unlisted))
+
+
+def test_delete_module_commands_are_in_the_take_lane_tools_entries():
+    _, sent = _commands_the_delete_module_sends()
+    for tool in ("delete_take_lane_clip", "delete_take_lane"):
+        assert sent <= set(remote_script_compat.TOOL_COMMANDS[tool]), tool
 
 
 def test_delete_module_commands_are_classified_truthfully():

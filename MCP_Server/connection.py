@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from MCP_Server import remote_script_compat
 from MCP_Server.plugin_discovery import invalidate_external_plugin_cache
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,10 @@ class AbletonError(Exception):
 
 class LiveCommandError(AbletonError):
     """Live received the command and answered with an error status."""
+
+
+class StaleRemoteScriptError(LiveCommandError):
+    """The Remote Script loaded in Live is too old to handle a command."""
 
 
 @dataclass
@@ -206,12 +211,22 @@ class AbletonConnection:
                 logger.info("Response parsed, status: %s", response.get("status", "unknown"))
 
                 if response.get("status") == "error":
+                    if remote_script_compat.is_unknown_command(
+                        response.get("message"), command_type
+                    ):
+                        logger.info("The Remote Script does not handle %s", command_type)
+                        raise StaleRemoteScriptError(
+                            remote_script_compat.note_unknown_command(command_type)
+                        )
                     logger.error("Ableton error: %s", response.get("message"))
                     raise LiveCommandError(response.get("message", "Unknown error from Ableton"))
 
                 if is_modifying:
                     time.sleep(MODIFYING_COMMAND_DELAY_SECONDS)
                 return response.get("result", {})
+            except StaleRemoteScriptError:
+                # The reply arrived whole, so the socket is still good.
+                raise
             except TimeoutError as e:
                 logger.error("Socket timeout while waiting for response from Ableton")
                 self.sock = None
@@ -256,6 +271,14 @@ def _is_alive(conn: AbletonConnection) -> bool:
     return True
 
 
+def check_remote_script(conn: AbletonConnection) -> None:
+    """Warn about a stale Remote Script; never fail the connection over it."""
+    try:
+        remote_script_compat.check(conn)
+    except Exception as e:
+        logger.warning("Could not check which commands the Remote Script handles: %s", e)
+
+
 def close_connection() -> None:
     """Disconnect from Live on server shutdown."""
     with _lock:
@@ -285,6 +308,7 @@ def get_ableton_connection() -> AbletonConnection:
                     try:
                         _ableton_connection.send_command("get_session_info")
                         logger.info("Connection validated successfully")
+                        check_remote_script(_ableton_connection)
                         return _ableton_connection
                     except Exception as e:
                         logger.error("Connection validation failed: %s", e)
