@@ -131,10 +131,6 @@ def run(
     """
     result: dict[str, Any] = {"ok": False, "results": [], "stopped": None}
     tool = "freeze_tracks" if freeze else "unfreeze_tracks"
-    refused = remote_script_compat.refusal(tool)
-    if refused:
-        result["stopped"] = refused
-        return result
     menu = menu or Menu()
     guard = guard or (lambda: live_ui_state.require_safe_to_drive(claim=claim))
 
@@ -189,6 +185,9 @@ def run(
             progress(len(result["results"]), len(track_indices), dict(item))
 
     try:
+        refused = remote_script_compat.refusal(tool, live)
+        if refused:
+            raise FreezeError(refused)
         if not isinstance(track_indices, list) or any(
             type(i) is not int or i < 1 for i in track_indices
         ):

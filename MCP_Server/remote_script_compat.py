@@ -426,8 +426,17 @@ def missing_commands(tool: str, report: ScriptReport | None = None) -> tuple[lis
     return missing, maybe
 
 
-def refusal(tool: str) -> str | None:
-    """The stale-script message for ``tool``, if the loaded script cannot run it."""
+def refusal(tool: str, conn: Any = None) -> str | None:
+    """The stale-script message for ``tool``, if the loaded script cannot run it.
+
+    A refusal is only given after a fresh handshake confirms it, so a tool
+    retried after the script is updated and Live restarted runs normally.
+    """
+    if not missing_commands(tool)[0]:
+        return None
+    from MCP_Server import connection
+
+    connection.check_remote_script(conn or connection.get_ableton_connection())
     missing, _ = missing_commands(tool)
     return stale_message(tool, missing) if missing else None
 

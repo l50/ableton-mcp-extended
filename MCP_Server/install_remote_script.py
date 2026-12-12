@@ -7,9 +7,6 @@ removes the folder's ``__pycache__`` so Live cannot keep loading the old
 compiled script, and prints what changed. Live loads the new script when it
 restarts.
 
-It refuses to replace a script Live may have loaded while Live is running
-unless ``--confirm-live-running`` is given.
-
 Run it by path with any Python 3 (``python3 MCP_Server/install_remote_script.py``)
 or as ``ableton-mcp-install-remote-script``. It uses only the standard library.
 """
@@ -19,14 +16,12 @@ from __future__ import annotations
 import argparse
 import ast
 import datetime
-import glob
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,7 +29,6 @@ SOURCE = os.path.join(REPO_ROOT, "AbletonMCP_Remote_Script", "__init__.py")
 SCRIPT_FOLDER = "AbletonMCP"
 BACKUP_SUFFIX = ".bak-"
 EXIT_ERROR = 1
-EXIT_LIVE_RUNNING = 3
 
 
 def default_user_library(platform: str = sys.platform) -> str:
@@ -67,62 +61,6 @@ def handled_commands(source: str) -> set[str] | None:
                 if isinstance(op, ast.Eq) and isinstance(value, ast.Constant):
                     found.add(value.value)
     return found
-
-
-def running_live_apps(list_processes: Callable[[], str] | None = None) -> list[str] | None:
-    """App bundles of running Live processes; None when this cannot be checked."""
-    try:
-        output = (list_processes or _ps)()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    apps = []
-    for line in output.splitlines():
-        marker = line.find(".app/Contents/MacOS/Live")
-        if marker != -1:
-            app = line[: marker + len(".app")].strip()
-            if app not in apps:
-                apps.append(app)
-    return apps
-
-
-def _ps() -> str:
-    return subprocess.run(
-        ["ps", "-axo", "args="], capture_output=True, text=True, check=True, timeout=10
-    ).stdout
-
-
-def configured_user_libraries(home: str) -> list[str]:
-    """User Libraries named in Live's preferences (Library.cfg), newest Live first."""
-    libraries = []
-    pattern = os.path.join(home, "Library", "Preferences", "Ableton", "Live *", "Library.cfg")
-    for cfg in sorted(glob.glob(pattern), reverse=True):
-        try:
-            root = ET.parse(cfg).getroot()
-        except (ET.ParseError, OSError):
-            continue
-        for project in root.iter("LibraryProject"):
-            path = project.find("ProjectPath")
-            name = project.find("ProjectName")
-            if path is None or name is None:
-                continue
-            library = os.path.join(path.get("Value", ""), name.get("Value", ""))
-            if library not in libraries:
-                libraries.append(library)
-    return libraries
-
-
-def live_load_roots(apps: Sequence[str], home: str, platform: str = sys.platform) -> list[str]:
-    """Folders a running Live loads Remote Scripts from."""
-    roots = list(apps)
-    roots.append(os.path.join(home, "Library", "Preferences", "Ableton"))
-    roots.extend(configured_user_libraries(home))
-    roots.append(default_user_library(platform))
-    return roots
-
-
-def _inside(path: str, root: str) -> bool:
-    path, root = os.path.realpath(path), os.path.realpath(root)
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _describe(data: bytes) -> str:
@@ -175,15 +113,11 @@ def install(
     script_dir: str,
     *,
     source: str = SOURCE,
-    confirm_live_running: bool = False,
-    apps: Sequence[str] | None = None,
-    home: str | None = None,
     now: datetime.datetime | None = None,
     commit: str | None = None,
     out: Callable[[str], None] = print,
 ) -> int:
     """Install ``source`` as ``script_dir/__init__.py``; return an exit status."""
-    home = home or os.path.expanduser("~")
     try:
         with open(source, "rb") as f:
             new = f.read()
@@ -202,18 +136,6 @@ def install(
         if old == new:
             out(f"{target} is already this checkout's Remote Script ({_describe(new)}).")
             return 0
-    if apps is None:
-        out("note: could not check whether Live is running")
-    elif apps and not confirm_live_running:
-        roots = live_load_roots(apps, home)
-        if any(_inside(script_dir, root) for root in roots):
-            out(
-                f"refused: Live is running ({', '.join(apps)}) and may have loaded the Remote "
-                f"Script in {script_dir}. Quit Live first, or pass --confirm-live-running to "
-                "replace it anyway; Live keeps using the old script until it restarts."
-            )
-            return EXIT_LIVE_RUNNING
-
     os.makedirs(script_dir, exist_ok=True)
     lines = [f"Installed {source}", f"  to {target}"]
     revision = f", commit {commit}" if commit else ""
@@ -265,19 +187,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="install into this AbletonMCP folder instead, e.g. the copy Live loaded "
         "as get_server_info reports it",
     )
-    parser.add_argument(
-        "--confirm-live-running",
-        action="store_true",
-        help="replace the script even though Live is running from that location",
-    )
     args = parser.parse_args(argv)
     script_dir = os.path.abspath(
         os.path.expanduser(args.script_dir or script_dir_for(args.user_library))
     )
     return install(
         script_dir,
-        confirm_live_running=args.confirm_live_running,
-        apps=running_live_apps(),
         commit=_git_commit(REPO_ROOT),
     )
 

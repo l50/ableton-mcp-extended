@@ -186,7 +186,7 @@ graph TB
 
 ## Updating the Remote Script
 
-The Remote Script in Live is a copy, so it falls behind whenever you pull a newer server. When the server connects to Live it asks the script which commands it handles (`get_capabilities`) and logs one warning naming the tools that will not work, with the command to run. Each of those tools then fails with the same message, before it sends anything to Live:
+The Remote Script in Live is a copy, so it falls behind whenever you pull a newer server. When the server connects to Live it asks the script which commands it handles (`get_capabilities`) and logs one warning naming the tools that will not work, with the command to run. Each of those tools then fails with the same message, after asking the script again (so a tool works as soon as Live restarts with the updated script) and before it sends the command the script lacks:
 
 ```
 select_track needs a newer AbletonMCP Remote Script: the copy Live loaded lacks select_track. Run `python3 /path/to/ableton-mcp-extended/MCP_Server/install_remote_script.py` and restart Live.
@@ -204,7 +204,6 @@ It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scr
 
 - `--user-library PATH`: the User Library to install into (default `~/Music/Ableton/User Library`; `~/Documents/Ableton/User Library` on Windows).
 - `--script-dir DIR`: install into this `AbletonMCP` folder instead. Use it when Live loads the script from somewhere else, such as `~/Library/Preferences/Ableton/Live <version>/User Remote Scripts/AbletonMCP` or the app bundle's `MIDI Remote Scripts/AbletonMCP`. The warning and `get_server_info` give the folder when the loaded script reports its path.
-- `--confirm-live-running`: needed while Live is running, if Live may have loaded the script from the target. That covers the running app bundle, the User Library named in Live's preferences or the default one, and `~/Library/Preferences/Ableton`. Without the flag it refuses and changes nothing. Live keeps the old script until it restarts.
 
 ---
 

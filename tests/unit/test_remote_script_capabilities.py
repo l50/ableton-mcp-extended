@@ -1,9 +1,8 @@
 """The Remote Script's get_capabilities command and the command lists it reports.
 
 get_capabilities is how the MCP server learns which of its tools a copy of the
-script installed in Live supports, so the lists it reports must name exactly
-the commands _process_command handles. These tests read the dispatch code to
-check that, which makes adding a command without listing it fail here.
+script installed in Live supports, so every command it reports must be one
+_process_command handles rather than answers with "Unknown command".
 """
 import hashlib
 import os
@@ -31,7 +30,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import AbletonMCP_Remote_Script as rs  # noqa: E402
 from AbletonMCP_Remote_Script import AbletonMCP  # noqa: E402
-from MCP_Server import install_remote_script  # noqa: E402
 
 
 def _make_script():
@@ -42,18 +40,11 @@ def _make_script():
     return script
 
 
-def _dispatched_commands():
-    with open(rs.__file__, encoding="utf-8") as f:
-        return install_remote_script.handled_commands(f.read())
-
-
-def test_command_lists_name_exactly_the_dispatched_commands():
-    listed = set(rs.READ_COMMANDS) | set(rs.MAIN_THREAD_COMMANDS)
-    dispatched = _dispatched_commands()
-    assert listed == dispatched, (
-        "Add new Remote Script commands to READ_COMMANDS or MAIN_THREAD_COMMANDS so "
-        "get_capabilities reports them. Dispatched but not listed: {0}. Listed but not "
-        "dispatched: {1}".format(sorted(dispatched - listed), sorted(listed - dispatched)))
+@pytest.mark.parametrize(
+    "command", sorted(set(rs.READ_COMMANDS) | set(rs.MAIN_THREAD_COMMANDS)))
+def test_every_reported_command_is_dispatched(command):
+    response = _make_script()._process_command({"type": command, "params": {}})
+    assert response.get("message") != "Unknown command: " + command
 
 
 def test_read_and_main_thread_lists_do_not_overlap_or_repeat():

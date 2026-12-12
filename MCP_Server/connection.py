@@ -271,7 +271,7 @@ def _is_alive(conn: AbletonConnection) -> bool:
     return True
 
 
-def _check_remote_script(conn: AbletonConnection) -> None:
+def check_remote_script(conn: AbletonConnection) -> None:
     """Warn about a stale Remote Script; never fail the connection over it."""
     try:
         remote_script_compat.check(conn)
@@ -308,7 +308,7 @@ def get_ableton_connection() -> AbletonConnection:
                     try:
                         _ableton_connection.send_command("get_session_info")
                         logger.info("Connection validated successfully")
-                        _check_remote_script(_ableton_connection)
+                        check_remote_script(_ableton_connection)
                         return _ableton_connection
                     except Exception as e:
                         logger.error("Connection validation failed: %s", e)

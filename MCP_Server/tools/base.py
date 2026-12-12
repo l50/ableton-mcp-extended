@@ -24,7 +24,8 @@ def ableton_tool(
     ``"Error <action>: <message>"``, or as ``format_error(exc)`` when given.
     The tool's name, parameters and description come from the function.
     When the Remote Script Live loaded is known to lack a command the tool
-    needs, the tool is refused before it sends anything.
+    needs, and a fresh handshake confirms it, the tool is refused before it
+    sends that command.
     """
 
     def decorator(fn: Callable[..., str]) -> Callable[..., str]:

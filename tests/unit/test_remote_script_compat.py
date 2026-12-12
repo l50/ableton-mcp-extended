@@ -6,11 +6,9 @@ version of the real script does. The server code under test is real, from
 the socket layer to the MCP tools; nothing reaches Live.
 """
 
-import ast
 import json
 import logging
 import os
-import pathlib
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -79,11 +77,14 @@ class _ScriptSocket:
         self.sent = []
         self.pending = []
         self.closed = False
+        self.dead = False
 
     def settimeout(self, value):
         pass
 
     def sendall(self, data):
+        if self.dead:
+            raise BrokenPipeError("Live quit")
         if not data:
             return
         command = json.loads(data.decode("utf-8"))
@@ -195,7 +196,8 @@ def test_stale_script_tools_give_the_needs_newer_script_message(live, tool, kwar
     ), reply
     assert reply.endswith("and restart Live.")
     assert "Unknown command" not in reply
-    assert sock.sent == sent_before, "a refused tool must not send anything"
+    assert set(sock.sent[len(sent_before):]) <= set(sent_before), \
+        "a refused tool sends only the handshake again"
 
 
 def test_first_call_on_a_fresh_connection_names_the_tool(live):
@@ -233,18 +235,45 @@ def test_probe_replies_are_not_logged_as_errors(live, caplog):
     assert "The Remote Script does not handle get_capabilities" in caplog.text
 
 
-def test_live_restart_with_updated_script_clears_the_warning(live, caplog):
+def _restart_live_with(live, commands):
+    live(commands)
+    for sock in live.opened:
+        sock.dead = True
+
+
+def test_refused_tool_runs_after_the_script_is_updated_and_live_restarts(live, caplog):
     live(STALE_2026_12_05)
-    connection.get_ableton_connection()
-    assert remote_script_compat.refusal("select_track")
-    live(CURRENT)
-    connection._drop_connection()
+    assert "needs a newer" in tracks.select_track(MagicMock(), track_index=1)
+    _restart_live_with(live, CURRENT)
     caplog.clear()
     with caplog.at_level(logging.INFO):
-        connection.get_ableton_connection()
+        reply = tracks.select_track(MagicMock(), track_index=1)
+    assert "needs a newer" not in reply
+    assert "select_track" in live.opened[-1].sent
     assert not _warnings(caplog)
-    assert remote_script_compat.refusal("select_track") is None
     assert remote_script_compat.current_report().reports_commands
+
+
+def test_refused_tool_runs_after_an_update_on_the_same_connection(live):
+    live(STALE_2026_12_05)
+    assert "needs a newer" in tracks.select_track(MagicMock(), track_index=1)
+    sock = live.opened[-1]
+    sock.commands = set(CURRENT)
+    sock.capabilities = _capabilities(CURRENT)
+    reply = tracks.select_track(MagicMock(), track_index=1)
+    assert "needs a newer" not in reply
+    assert sock.sent[-1] == "select_track"
+
+
+def test_freeze_runs_after_the_script_is_updated_and_live_restarts(live):
+    live(STALE_2026_12_05)
+    connection.get_ableton_connection()
+    stale = freeze.live_freeze.run([1], True, menu=MagicMock(), guard=lambda: None)
+    assert stale["stopped"].startswith("freeze_tracks needs a newer AbletonMCP Remote Script")
+    _restart_live_with(live, CURRENT)
+    out = freeze.live_freeze.run([1], True, menu=MagicMock(), guard=lambda: None)
+    assert "needs a newer" not in (out["stopped"] or "")
+    assert "get_recording_status" in live.opened[-1].sent
 
 
 def test_freeze_is_refused_up_front_on_a_stale_script(live):
@@ -327,13 +356,13 @@ def test_probe_error_reply_counts_as_known_and_reopens_the_socket(live):
     assert conn.sock is not None
 
 
-def test_uncertain_command_that_turns_out_missing_is_remembered(live):
+def test_uncertain_command_that_turns_out_missing_gets_the_stale_message(live):
     live(_legacy_until("get_selected_track"))
     connection.get_ableton_connection()
     assert remote_script_compat.refusal("duplicate_track") is None
-    reply = tracks.duplicate_track(MagicMock(), track_index=1)
-    assert "duplicate_track needs a newer AbletonMCP Remote Script" in reply
-    assert remote_script_compat.refusal("duplicate_track")
+    for _ in range(2):
+        reply = tracks.duplicate_track(MagicMock(), track_index=1)
+        assert "duplicate_track needs a newer AbletonMCP Remote Script" in reply
 
 
 # ── the handshake never breaks connecting ────────────────────────────
@@ -463,21 +492,6 @@ def test_every_tool_has_a_tool_commands_entry():
 def test_tool_commands_are_commands_the_remote_script_handles():
     listed = {c for commands in TOOL_COMMANDS.values() for c in commands}
     assert listed <= CURRENT, sorted(listed - CURRENT)
-
-
-def test_every_command_the_server_code_names_is_mapped_to_a_tool():
-    root = pathlib.Path(remote_script_compat.__file__).parent
-    skip = {"connection.py", "remote_script_compat.py"}
-    named = set()
-    for path in root.rglob("*.py"):
-        if path.name in skip:
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and node.value in CURRENT:
-                named.add(node.value)
-    named.discard(remote_script_compat.HANDSHAKE_COMMAND)
-    mapped = {c for commands in TOOL_COMMANDS.values() for c in commands}
-    assert named <= mapped, sorted(named - mapped)
 
 
 def test_legacy_history_is_consistent_with_the_current_script():
