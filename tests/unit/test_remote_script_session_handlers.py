@@ -3,7 +3,7 @@ cue-point handlers, run against stub Live Song/Track/Clip objects."""
 import os
 import sys
 import types
-from unittest.mock import ANY, MagicMock
+from unittest.mock import ANY, MagicMock, call
 
 import pytest
 
@@ -583,15 +583,15 @@ class TestViews:
             script._set_view("Session")
 
     @pytest.mark.parametrize("action,method,args", [
-        ("zoom_in", "zoom_view", (1, "Arranger", False)),
-        ("zoom_out", "zoom_view", (0, "Arranger", False)),
-        ("scroll_right", "scroll_view", (1, "Arranger", False)),
-        ("scroll_left", "scroll_view", (0, "Arranger", False)),
+        ("zoom_in", "zoom_view", (3, "Arranger", False)),
+        ("zoom_out", "zoom_view", (2, "Arranger", False)),
+        ("scroll_right", "scroll_view", (3, "Arranger", False)),
+        ("scroll_left", "scroll_view", (2, "Arranger", False)),
     ])
     def test_zoom_and_scroll(self, action, method, args):
         script = make_script()
         assert script._control_arrangement_view(action) == {"action": action, "done": True}
-        getattr(script.application.return_value.view, method).assert_called_once_with(*args)
+        assert script.application.return_value.view.method_calls == [getattr(call, method)(*args)]
 
     @pytest.mark.parametrize("action,expected", [("follow_on", True), ("follow_off", False)])
     def test_follow(self, action, expected):
