@@ -1,7 +1,7 @@
 """Take lane tools: list a track's take lanes, comp a region onto the main lane, and
 delete a take-lane clip or an empty lane.
 
-Listing and comping go through the Remote Script; listing changes nothing. Deleting
+Listing, insertion, audio placement and comping go through the Remote Script; listing changes nothing. Deleting
 drives Live's own UI (see live_take_lane_delete.py), because Live's script API cannot
 delete a take lane and ``Track.delete_clip`` removes a main-lane clip when given a
 take-lane clip.
@@ -126,6 +126,60 @@ def comp_take_lane_region(
     if params["end_time"] <= params["start_time"]:
         raise ValueError("end_time must be after start_time")
     return _send("comp_take_lane_region", params)
+
+
+@ableton_tool("inserting a take lane")
+def insert_take_lane(ctx: Context, track_index: int) -> str:
+    """Insert one empty take lane on an audio track through the Live API.
+
+    track_index is 1-based. Returns track_index, the new lane_index (1-based),
+    and lane_count. A bad index or a MIDI track is refused before insertion.
+    Live's API has no take-lane delete; use delete_take_lane for an empty lane.
+    """
+    return _send("insert_take_lane", {"track_index": _index(track_index, "track_index")})
+
+
+@ableton_tool("creating a take-lane audio clip")
+def create_take_lane_audio_clip(
+    ctx: Context,
+    track_index: int,
+    lane_index: int,
+    file_path: str,
+    position: float,
+    start_marker: float,
+    end_marker: float,
+    name: str,
+) -> str:
+    """Place audio from a file on an existing take lane through the Live API.
+
+    Track and lane indices are 1-based, as list_take_lanes reports them.
+    file_path must exist on the machine running Live. position is in song
+    beats; markers are in beats for warped audio, seconds for unwarped audio,
+    following the imported file's warp state. end_marker must be after
+    start_marker. Looping is disabled and the loop range is set before markers.
+    The position, markers and name are read back after Live applies them.
+
+    Returns JSON: {track_index, lane_index, clip}, where clip has the same
+    fields as list_take_lanes (clip_index, start, end, start_marker,
+    end_marker, warping, name, file). Invalid indices, a missing file, a MIDI
+    track or an inverted marker window are refused before creation. If Live
+    fails after creation, the error leaves the clip in place for inspection
+    with list_take_lanes; the API cannot safely delete a take-lane clip.
+    """
+    params = {
+        "track_index": _index(track_index, "track_index"),
+        "lane_index": _index(lane_index, "lane_index"),
+        "file_path": file_path,
+        "position": _beats(position, "position"),
+        "start_marker": _beats(start_marker, "start_marker"),
+        "end_marker": _beats(end_marker, "end_marker"),
+        "name": name,
+    }
+    if params["position"] < 0:
+        raise ValueError("position must not be negative")
+    if params["start_marker"] < 0 or params["end_marker"] <= params["start_marker"]:
+        raise ValueError("start_marker must be nonnegative and end_marker must be after start_marker")
+    return _send("create_take_lane_audio_clip", params)
 
 
 def _run(action: str, call: Callable[..., dict[str, Any]], *args: Any) -> str:

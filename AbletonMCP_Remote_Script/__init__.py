@@ -5,6 +5,7 @@ from _Framework.ControlSurface import ControlSurface
 import socket
 import json
 import math
+import os
 import threading
 import time
 import traceback
@@ -47,6 +48,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
+    "insert_take_lane", "create_take_lane_audio_clip",
     "set_take_lane_name", "comp_take_lane_region",
     "load_set_track",
     "back_to_arrangement",
@@ -512,6 +514,12 @@ class AbletonMCP(ControlSurface):
                         # Device modifying commands
                         elif command_type == "sample_automation":
                             self._run_steps(self._sample_automation(params),
+                                            response_queue)
+                            return
+                        elif command_type == "insert_take_lane":
+                            result = self._insert_take_lane(params)
+                        elif command_type == "create_take_lane_audio_clip":
+                            self._run_steps(self._create_take_lane_audio_clip(params),
                                             response_queue)
                             return
                         elif command_type == "set_take_lane_name":
@@ -4407,6 +4415,78 @@ class AbletonMCP(ControlSurface):
                      "clips": [self._take_lane_clip_info(clip, j)
                                for j, clip in enumerate(lane.arrangement_clips)]}
                     for i, lane in enumerate(track.take_lanes)]}
+
+    def _audio_take_lane_track(self, params):
+        """Validate the target before either take-lane creation command mutates Live."""
+        index = params.get("track_index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise ValueError("track_index must be an integer")
+        track = self._take_lane_track(params)
+        if not track.has_audio_input or track.has_midi_input:
+            raise ValueError("Take-lane audio creation requires an audio track")
+        return track
+
+    def _insert_take_lane(self, params):
+        """Insert one take lane and return its zero-based index and the new count."""
+        track = self._audio_take_lane_track(params)
+        before = list(track.take_lanes)
+        track.create_take_lane()
+        lanes = list(track.take_lanes)
+        new = [i for i, lane in enumerate(lanes) if not any(lane == old for old in before)]
+        if len(lanes) != len(before) + 1 or len(new) != 1:
+            raise RuntimeError("Live did not insert exactly one take lane; inspect get_take_lanes")
+        return {"track_index": params["track_index"], "lane_index": new[0],
+                "lane_count": len(lanes)}
+
+    def _create_take_lane_audio_clip(self, params):
+        """Create from disk, apply loop range before markers, then verify after Live ticks.
+
+        Marker units follow the imported clip: beats when warped, seconds otherwise.
+        A failed read-back is reported without deleting: Track.delete_clip on a take
+        removes main-lane material, and the API cannot delete a take lane.
+        """
+        track = self._audio_take_lane_track(params)
+        lanes = list(track.take_lanes)
+        index = params.get("lane_index")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(lanes):
+            raise IndexError("Take lane index {0} out of range (the track has {1})".format(
+                index, len(lanes)))
+        path = params.get("file_path")
+        if not isinstance(path, str) or not os.path.isfile(path):
+            raise ValueError("Audio file does not exist: {0}".format(path))
+        position = self._finite_beat(params, "position")
+        start = self._finite_beat(params, "start_marker")
+        end = self._finite_beat(params, "end_marker")
+        if position < 0 or position >= MAX_ARRANGEMENT_TIME:
+            raise ValueError("position is outside the song")
+        if start < 0 or end <= start:
+            raise ValueError("start_marker must be nonnegative and end_marker must be after start_marker")
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise ValueError("name must be a string")
+        lane = lanes[index]
+        if not callable(getattr(lane, "create_audio_clip", None)):
+            raise RuntimeError("This Live version does not expose TakeLane.create_audio_clip")
+        clip = lane.create_audio_clip(path, position)
+        if clip is None:
+            raise RuntimeError("Live did not return the created take-lane clip; inspect get_take_lanes")
+        yield
+        clip.looping = False
+        clip.name = name
+        window = {"loop_start": start, "loop_end": end,
+                  "start_marker": start, "end_marker": end}
+        for step in self._apply_windows([(clip, window)]):
+            yield step
+        clips = list(lane.arrangement_clips)
+        matches = [i for i, item in enumerate(clips) if item == clip]
+        if (len(matches) != 1 or abs(clip.start_time - position) > CLIP_TIME_TOLERANCE
+                or abs(clip.start_marker - start) > CLIP_TIME_TOLERANCE
+                or abs(clip.end_marker - end) > CLIP_TIME_TOLERANCE
+                or clip.name != name):
+            raise RuntimeError("Created take-lane clip failed position, marker or name read-back; "
+                               "clip left in place, inspect get_take_lanes")
+        return {"track_index": params["track_index"], "lane_index": index,
+               "clip": self._take_lane_clip_info(clip, matches[0])}
 
     def _set_take_lane_name(self, params):
         """Rename one take lane, and nothing else (the name is all this command can change).
