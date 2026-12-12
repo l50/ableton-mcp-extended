@@ -203,7 +203,6 @@ python3 MCP_Server/install_remote_script.py            # or: ableton-mcp-install
 It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scripts/AbletonMCP/`, keeps the old copy next to it as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes that folder's `__pycache__`, and prints the line counts, the commands added and removed, and where the backup went. Options:
 
 - `--user-library PATH`: the User Library to install into (default `~/Music/Ableton/User Library`; `~/Documents/Ableton/User Library` on Windows).
-- `--script-dir DIR`: install into this `AbletonMCP` folder instead. Use it when Live loads the script from somewhere else, such as `~/Library/Preferences/Ableton/Live <version>/User Remote Scripts/AbletonMCP` or the app bundle's `MIDI Remote Scripts/AbletonMCP`. The warning and `get_server_info` give the folder when the loaded script reports its path.
 
 ---
 

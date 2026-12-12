@@ -99,7 +99,19 @@ def test_identical_copy_is_left_alone(env):
     (env.script_dir / "__init__.py").write_bytes(NEW)
     assert env.run() == 0
     assert "is already this checkout's Remote Script" in env.lines[0]
+    assert len(env.lines) == 1
     assert sorted(p.name for p in env.script_dir.iterdir()) == ["__init__.py"]
+
+
+def test_identical_copy_still_clears_a_stale_pycache(env):
+    env.script_dir.mkdir()
+    (env.script_dir / "__init__.py").write_bytes(NEW)
+    cache = env.script_dir / "__pycache__"
+    cache.mkdir()
+    (cache / "__init__.cpython-311.pyc").write_bytes(b"old compiled script")
+    assert env.run() == 0
+    assert not cache.exists()
+    assert env.lines[1:] == [f"  removed {cache}", "Restart Live so it loads the new Remote Script."]
 
 
 def test_unreadable_old_commands(env):
@@ -165,17 +177,9 @@ def test_main_with_a_user_library(env, monkeypatch, capsys):
         "commit": "abc1234"})]
 
 
-def test_main_with_a_script_dir(env, monkeypatch):
-    calls = []
-    monkeypatch.setattr(installer, "_git_commit", lambda repo: None)
-    monkeypatch.setattr(installer, "install", lambda d, **kw: calls.append((d, kw)) or 0)
-    assert installer.main(["--script-dir", "~/X/AbletonMCP"]) == 0
-    assert calls == [(os.path.expanduser("~/X/AbletonMCP"), {"commit": None})]
-
-
-def test_main_rejects_both_locations():
+def test_main_has_no_script_dir_option():
     with pytest.raises(SystemExit) as raised:
-        installer.main(["--user-library", "/a", "--script-dir", "/b"])
+        installer.main(["--script-dir", "/b"])
     assert raised.value.code == 2
 
 

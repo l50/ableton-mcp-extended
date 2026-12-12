@@ -1,8 +1,8 @@
 """Install this checkout's AbletonMCP Remote Script into Live.
 
 Copies ``AbletonMCP_Remote_Script/__init__.py`` into a Live User Library's
-``Remote Scripts/AbletonMCP/`` folder (or any AbletonMCP folder given with
-``--script-dir``), keeps the old copy as ``__init__.py.bak-YYYYMMDD-HHMMSS``,
+``Remote Scripts/AbletonMCP/`` folder, keeps the old copy as
+``__init__.py.bak-YYYYMMDD-HHMMSS``,
 removes the folder's ``__pycache__`` so Live cannot keep loading the old
 compiled script, and prints what changed. Live loads the new script when it
 restarts.
@@ -29,6 +29,7 @@ SOURCE = os.path.join(REPO_ROOT, "AbletonMCP_Remote_Script", "__init__.py")
 SCRIPT_FOLDER = "AbletonMCP"
 BACKUP_SUFFIX = ".bak-"
 EXIT_ERROR = 1
+RESTART_NOTE = "Restart Live so it loads the new Remote Script."
 
 
 def default_user_library(platform: str = sys.platform) -> str:
@@ -109,6 +110,14 @@ def _command_lines(old: bytes, new: bytes) -> list[str]:
     ]
 
 
+def _remove_cache(script_dir: str) -> str | None:
+    cache = os.path.join(script_dir, "__pycache__")
+    if not os.path.isdir(cache):
+        return None
+    shutil.rmtree(cache)
+    return f"  removed {cache}"
+
+
 def install(
     script_dir: str,
     *,
@@ -135,6 +144,10 @@ def install(
             old = f.read()
         if old == new:
             out(f"{target} is already this checkout's Remote Script ({_describe(new)}).")
+            removed = _remove_cache(script_dir)
+            if removed:
+                out(removed)
+                out(RESTART_NOTE)
             return 0
     os.makedirs(script_dir, exist_ok=True)
     lines = [f"Installed {source}", f"  to {target}"]
@@ -159,11 +172,10 @@ def install(
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
-    cache = os.path.join(script_dir, "__pycache__")
-    if os.path.isdir(cache):
-        shutil.rmtree(cache)
-        lines.append(f"  removed {cache}")
-    lines.append("Restart Live so it loads the new Remote Script.")
+    removed = _remove_cache(script_dir)
+    if removed:
+        lines.append(removed)
+    lines.append(RESTART_NOTE)
     for line in lines:
         out(line)
     return 0
@@ -175,22 +187,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="ableton-mcp-install-remote-script",
         description="Install this checkout's AbletonMCP Remote Script, keeping a backup.",
     )
-    where = parser.add_mutually_exclusive_group()
-    where.add_argument(
+    parser.add_argument(
         "--user-library",
         default=default_user_library(),
         help="Live User Library to install into, as Remote Scripts/AbletonMCP "
         "(default: %(default)s)",
     )
-    where.add_argument(
-        "--script-dir",
-        help="install into this AbletonMCP folder instead, e.g. the copy Live loaded "
-        "as get_server_info reports it",
-    )
     args = parser.parse_args(argv)
-    script_dir = os.path.abspath(
-        os.path.expanduser(args.script_dir or script_dir_for(args.user_library))
-    )
+    script_dir = os.path.abspath(os.path.expanduser(script_dir_for(args.user_library)))
     return install(
         script_dir,
         commit=_git_commit(REPO_ROOT),

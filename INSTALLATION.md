@@ -98,7 +98,7 @@ The server warns at connect when the Remote Script in Live is older than it need
 python3 MCP_Server/install_remote_script.py
 ```
 
-That installs into `~/Music/Ableton/User Library/Remote Scripts/AbletonMCP/`, keeps the old copy as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes `__pycache__` and prints what changed. Pass `--user-library PATH` for another User Library, or `--script-dir DIR` for the `AbletonMCP` folder Live actually loads (for example `~/Library/Preferences/Ableton/Live [Version]/User Remote Scripts/AbletonMCP`). Live keeps the old script until it restarts. Restart Live afterwards.
+That installs into `~/Music/Ableton/User Library/Remote Scripts/AbletonMCP/`, keeps the old copy as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes `__pycache__` and prints what changed. Pass `--user-library PATH` for another User Library. Live keeps the old script until it restarts. Restart Live afterwards.
 
 To update by hand, copy the new `__init__.py` over the old one, then:
 

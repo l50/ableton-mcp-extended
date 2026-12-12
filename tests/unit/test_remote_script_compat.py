@@ -83,9 +83,7 @@ class _ScriptSocket:
         pass
 
     def sendall(self, data):
-        if self.dead:
-            raise BrokenPipeError("Live quit")
-        if not data:
+        if not data or self.dead:
             return
         command = json.loads(data.decode("utf-8"))
         name = command["type"]
@@ -168,9 +166,7 @@ def test_stale_script_warns_once_at_connect_naming_the_tools(live, caplog):
                  "duplicate_track", "load_set_track", "back_to_arrangement"):
         assert tool in text
     assert "may not work" not in text
-    assert f"Run `python3 {remote_script_compat.INSTALLER_PATH}` (with --script-dir <folder> " \
-        "if Live loads AbletonMCP from somewhere other than the User Library, such as its " \
-        "app bundle) and restart Live." in text
+    assert text.endswith(f"Run `python3 {remote_script_compat.INSTALLER_PATH}` and restart Live.")
 
 
 @pytest.mark.parametrize(
@@ -224,7 +220,7 @@ def test_script_lacking_a_command_it_reports_is_named(live, caplog):
     assert "Remote Script Live loaded (/Live/MIDI Remote Scripts/AbletonMCP/__init__.py)" in text
     assert "predates" not in text
     assert "These tools will not work: freeze_tracks, select_track, unfreeze_tracks." in text
-    assert text.endswith("--script-dir '/Live/MIDI Remote Scripts/AbletonMCP'` and restart Live.")
+    assert text.endswith(f"Run `python3 {remote_script_compat.INSTALLER_PATH}` and restart Live.")
 
 
 def test_probe_replies_are_not_logged_as_errors(live, caplog):
@@ -377,12 +373,25 @@ def test_unexpected_capabilities_reply_only_logs(live, caplog):
     assert remote_script_compat.current_report() is None
 
 
-def test_known_command_answered_unknown_by_a_raw_connection():
+def test_check_on_a_socket_that_died_reads_the_script_now_running(live):
+    live(_legacy_until("get_selected_track"))
+    conn = connection.get_ableton_connection()
+    live(LEGACY_STEPS[0][1])
+    conn.sock.dead = True
+    remote_script_compat.check(conn)
+    report = remote_script_compat.current_report()
+    assert report.commands == frozenset(LEGACY_STEPS[0][1])
+    assert remote_script_compat.refusal("select_track")
+
+
+def test_handshake_without_a_reply_is_raised():
     conn = MagicMock()
-    conn.send_command.side_effect = connection.AbletonError("Unknown command: get_capabilities")
-    assert remote_script_compat._ask(conn, "get_capabilities") == (False, None)
-    conn.send_command.side_effect = connection.AbletonError("Track index out of range")
-    assert remote_script_compat._ask(conn, "get_capabilities") == (True, None)
+    lost = connection.AbletonError("Communication error with Ableton: closed")
+    lost.__cause__ = connection.AbletonError("Connection closed before receiving any data")
+    conn.send_command.side_effect = lost
+    with pytest.raises(connection.AbletonError):
+        remote_script_compat._ask(conn, "get_capabilities")
+    assert conn.send_command.call_count == 1
 
 
 # ── socket layer ─────────────────────────────────────────────────────
@@ -451,13 +460,6 @@ def test_server_info_without_the_repository_script(monkeypatch):
     monkeypatch.setattr(install_remote_script, "SOURCE", "/nonexistent/__init__.py")
     report = remote_script_compat.ScriptReport(True, CURRENT, sha256="abc")
     assert remote_script_compat.server_info(report)["remote_script"]["matches_server_copy"] is None
-
-
-def test_update_command_targets_the_default_library_copy_plainly():
-    report = remote_script_compat.ScriptReport(
-        True, CURRENT, path=os.path.join(remote_script_compat.DEFAULT_SCRIPT_DIR, "__init__.py"))
-    assert remote_script_compat.update_command(report) == (
-        f"python3 {remote_script_compat.INSTALLER_PATH}")
 
 
 def test_nothing_known_before_the_first_connection():

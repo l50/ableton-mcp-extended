@@ -34,9 +34,6 @@ HANDSHAKE_COMMAND = "get_capabilities"
 UNKNOWN_COMMAND_PREFIX = "Unknown command: "
 
 INSTALLER_PATH = os.path.abspath(install_remote_script.__file__)
-DEFAULT_SCRIPT_DIR = install_remote_script.script_dir_for(
-    install_remote_script.default_user_library()
-)
 
 # The Remote Script commands each MCP tool needs in order to work. Tools that
 # only drive Live's UI map to the commands their safety checks send. Kept in
@@ -379,15 +376,9 @@ def running_tool(name: str) -> Iterator[None]:
         _current_tool.reset(token)
 
 
-def update_command(report: ScriptReport | None = None) -> str:
+def update_command() -> str:
     """The shell command that installs this checkout's Remote Script."""
-    command = f"python3 {shlex.quote(INSTALLER_PATH)}"
-    report = report if report is not None else _report
-    if report is not None and report.path:
-        script_dir = os.path.dirname(report.path)
-        if os.path.normpath(script_dir) != os.path.normpath(DEFAULT_SCRIPT_DIR):
-            command += f" --script-dir {shlex.quote(script_dir)}"
-    return command
+    return f"python3 {shlex.quote(INSTALLER_PATH)}"
 
 
 def stale_message(tool: str | None, missing: Iterable[str]) -> str:
@@ -467,29 +458,25 @@ def warning_text(report: ScriptReport) -> str | None:
         parts.append(f"These tools will not work: {', '.join(broken)}.")
     if doubtful:
         parts.append(f"These may not work: {', '.join(doubtful)}.")
-    where_to = (
-        ""
-        if report.path
-        else (
-            " (with --script-dir <folder> if Live loads AbletonMCP from somewhere other than "
-            "the User Library, such as its app bundle)"
-        )
-    )
-    parts.append(f"Run `{update_command(report)}`{where_to} and restart Live.")
+    parts.append(f"Run `{update_command()}` and restart Live.")
     return " ".join(parts)
 
 
 def _ask(conn: Any, command: str, params: dict[str, Any] | None = None) -> tuple[bool, Any]:
-    """Send a read command; return (known, result). A Live error still means known."""
-    from MCP_Server.connection import AbletonError, StaleRemoteScriptError
+    """Send a read command; return (known, result). A Live error reply still means known.
+
+    A failure with no reply from the script (a dropped socket) is raised.
+    """
+    from MCP_Server.connection import AbletonError, LiveCommandError, StaleRemoteScriptError
 
     try:
         return True, conn.send_command(command, params or {})
     except StaleRemoteScriptError:
         return False, None
     except AbletonError as e:
-        cause = e.__cause__ if e.__cause__ is not None else e
-        return not is_unknown_command(str(cause), command), None
+        if isinstance(e, LiveCommandError) or isinstance(e.__cause__, LiveCommandError):
+            return True, None
+        raise
 
 
 def _legacy_report(conn: Any) -> ScriptReport:
@@ -509,9 +496,7 @@ def _legacy_report(conn: Any) -> ScriptReport:
     return ScriptReport(reports_commands=False, commands=frozenset(has), uncertain=frozenset(maybe))
 
 
-def check(conn: Any) -> ScriptReport:
-    """Ask the loaded script what it handles; log one warning if it is stale."""
-    global _report, _last_warning
+def _read_report(conn: Any) -> ScriptReport:
     known, result = _ask(conn, HANDSHAKE_COMMAND)
     if known:
         commands = result.get("commands") if isinstance(result, dict) else None
@@ -525,6 +510,22 @@ def check(conn: Any) -> ScriptReport:
         )
     else:
         report = _legacy_report(conn)
+    return report
+
+
+def check(conn: Any) -> ScriptReport:
+    """Ask the loaded script what it handles; log one warning if it is stale.
+
+    A socket that died with an earlier Live is dropped by the first attempt,
+    so the handshake is tried once more on a fresh one.
+    """
+    global _report, _last_warning
+    from MCP_Server.connection import AbletonError
+
+    try:
+        report = _read_report(conn)
+    except AbletonError:
+        report = _read_report(conn)
     if getattr(conn, "sock", True) is None:
         # A probe's error reply dropped the socket; reopen it for the caller.
         conn.connect()
@@ -567,6 +568,6 @@ def server_info(report: ScriptReport) -> dict[str, Any]:
         "stale": bool(broken or doubtful or not report.reports_commands),
         "tools_not_working": broken,
         "tools_may_not_work": doubtful,
-        "update_command": update_command(report),
+        "update_command": update_command(),
         "warning": warning_text(report),
     }
