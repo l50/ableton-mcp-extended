@@ -6127,7 +6127,7 @@ class AbletonMCP(ControlSurface):
             raise
 
     def _control_arrangement_view(self, action, track_index=0):
-        """Dispatch arrangement view controls; zoom in/out changes the time range."""
+        """Zoom the time range or move the insertion point horizontally."""
         try:
             app = self.application()
             if action == "zoom_in":
@@ -6135,9 +6135,9 @@ class AbletonMCP(ControlSurface):
             elif action == "zoom_out":
                 app.view.zoom_view(2, "Arranger", False)
             elif action == "scroll_right":
-                app.view.scroll_view(1, "Arranger", False)
+                app.view.scroll_view(3, "Arranger", False)
             elif action == "scroll_left":
-                app.view.scroll_view(0, "Arranger", False)
+                app.view.scroll_view(2, "Arranger", False)
             elif action == "follow_on":
                 self._song.view.follow_song = True
             elif action == "follow_off":

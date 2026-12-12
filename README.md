@@ -51,7 +51,7 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Perform batch edits on multiple notes in a single operation.
     * Adjust clip loop parameters and follow actions.
 
-* **Arrangement View:** `control_arrangement_view` actions `zoom_in` and `zoom_out` narrow and widen the visible timeline without resizing tracks or hiding take lanes.
+* **Arrangement View:** `control_arrangement_view` actions `zoom_in` and `zoom_out` narrow and widen the visible timeline without resizing tracks or hiding take lanes. Live's API cannot scroll the visible Arrangement window: `scroll_left` and `scroll_right` move only the insertion point earlier and later in time.
 * **Arrangement Clip Editing:**
     * Copy part of an arrangement audio clip, given in seconds of its audio file, to a new bar on the same track with `copy_arrangement_clip_region`. The copy plays the original file, with no new audio file rendered.
     * Move an arrangement clip to a new bar on its track with `move_arrangement_clip`.
