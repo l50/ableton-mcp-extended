@@ -92,13 +92,7 @@ Same would apply if you want to install the UDP version of Ableton MCP server. C
 
 ### Updating the Remote Script
 
-The server warns at connect when the Remote Script in Live is older than it needs, and names the tools that will not work (see [Updating the Remote Script](README.md#updating-the-remote-script) in the README). On macOS, update it from the checkout with:
-
-```bash
-python3 MCP_Server/install_remote_script.py
-```
-
-That installs into `~/Music/Ableton/User Library/Remote Scripts/AbletonMCP/`, keeps the old copy as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes `__pycache__` and prints what changed. Pass `--user-library PATH` for another User Library. Live keeps the old script until it restarts. Restart Live afterwards.
+The server warns at connect when the Remote Script in Live is older than it needs. Run `python3 MCP_Server/install_remote_script.py` from the checkout and restart Live; [Updating the Remote Script](README.md#updating-the-remote-script) in the README describes the warning, the installer and its options.
 
 To update by hand, copy the new `__init__.py` over the old one, then:
 
