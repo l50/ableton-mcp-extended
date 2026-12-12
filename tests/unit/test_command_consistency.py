@@ -45,6 +45,7 @@ _PLACEHOLDERS = {int: 1, float: 1.0, str: "x", bool: True}
 
 # Arguments that get a tool past its input checks to the command it exists for.
 _TOOL_ARGS = {
+    "create_take_lane_audio_clip": {"start_marker": 4.0, "end_marker": 8.0},
     "delete_arrangement_clip": {"clip_index": 1},
     "copy_arrangement_clip_region": {"clip_index": 1},
     "move_arrangement_clip": {"clip_index": 1},
