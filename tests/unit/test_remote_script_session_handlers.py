@@ -583,8 +583,8 @@ class TestViews:
             script._set_view("Session")
 
     @pytest.mark.parametrize("action,method,args", [
-        ("zoom_in", "zoom_view", (1, "Arranger", False)),
-        ("zoom_out", "zoom_view", (0, "Arranger", False)),
+        ("zoom_in", "zoom_view", (3, "Arranger", False)),
+        ("zoom_out", "zoom_view", (2, "Arranger", False)),
         ("scroll_right", "scroll_view", (1, "Arranger", False)),
         ("scroll_left", "scroll_view", (0, "Arranger", False)),
     ])
