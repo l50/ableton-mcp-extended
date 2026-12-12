@@ -130,10 +130,10 @@ def comp_take_lane_region(
 
 @ableton_tool("inserting a take lane")
 def insert_take_lane(ctx: Context, track_index: int) -> str:
-    """Insert one empty take lane on an audio track through the Live API.
+    """Insert one empty take lane on an audio or MIDI track through the Live API.
 
     track_index is 1-based. Returns track_index, the new lane_index (1-based),
-    and lane_count. A bad index or a MIDI track is refused before insertion.
+    and lane_count. A bad index is refused before insertion.
     Live's API has no take-lane delete; use delete_take_lane for an empty lane.
     """
     return _send("insert_take_lane", {"track_index": _index(track_index, "track_index")})
@@ -162,9 +162,11 @@ def create_take_lane_audio_clip(
     Returns JSON: {track_index, lane_index, clip}, where clip has the same
     fields as list_take_lanes (clip_index, start, end, start_marker,
     end_marker, warping, name, file). Invalid indices, a missing file, a MIDI
-    track or an inverted marker window are refused before creation. If Live
-    fails after creation, the error leaves the clip in place for inspection
-    with list_take_lanes; the API cannot safely delete a take-lane clip.
+    track, an inverted marker window, or a lane with a clip ending after
+    position (the imported file first spans its full length and would
+    overwrite it) are refused before creation. If Live fails after creation,
+    the error leaves the clip in place for inspection with list_take_lanes;
+    the API cannot safely delete a take-lane clip.
     """
     params = {
         "track_index": _index(track_index, "track_index"),

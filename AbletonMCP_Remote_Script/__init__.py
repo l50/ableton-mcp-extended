@@ -4416,19 +4416,16 @@ class AbletonMCP(ControlSurface):
                                for j, clip in enumerate(lane.arrangement_clips)]}
                     for i, lane in enumerate(track.take_lanes)]}
 
-    def _audio_take_lane_track(self, params):
+    def _creation_take_lane_track(self, params):
         """Validate the target before either take-lane creation command mutates Live."""
         index = params.get("track_index")
         if isinstance(index, bool) or not isinstance(index, int):
             raise ValueError("track_index must be an integer")
-        track = self._take_lane_track(params)
-        if not track.has_audio_input or track.has_midi_input:
-            raise ValueError("Take-lane audio creation requires an audio track")
-        return track
+        return self._take_lane_track(params)
 
     def _insert_take_lane(self, params):
         """Insert one take lane and return its zero-based index and the new count."""
-        track = self._audio_take_lane_track(params)
+        track = self._creation_take_lane_track(params)
         before = list(track.take_lanes)
         track.create_take_lane()
         lanes = list(track.take_lanes)
@@ -4442,10 +4439,14 @@ class AbletonMCP(ControlSurface):
         """Create from disk, apply loop range before markers, then verify after Live ticks.
 
         Marker units follow the imported clip: beats when warped, seconds otherwise.
-        A failed read-back is reported without deleting: Track.delete_clip on a take
+        The imported clip first spans the whole file from ``position`` and would replace
+        lane clips it overlaps, so a lane with a clip ending after ``position`` is refused.
+        A failure after creation is reported without deleting: Track.delete_clip on a take
         removes main-lane material, and the API cannot delete a take lane.
         """
-        track = self._audio_take_lane_track(params)
+        track = self._creation_take_lane_track(params)
+        if not track.has_audio_input or track.has_midi_input:
+            raise ValueError("Take-lane audio creation requires an audio track")
         lanes = list(track.take_lanes)
         index = params.get("lane_index")
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(lanes):
@@ -4467,16 +4468,25 @@ class AbletonMCP(ControlSurface):
         lane = lanes[index]
         if not callable(getattr(lane, "create_audio_clip", None)):
             raise RuntimeError("This Live version does not expose TakeLane.create_audio_clip")
+        later = [item.name for item in lane.arrangement_clips
+                 if item.end_time > position + CLIP_TIME_TOLERANCE]
+        if later:
+            raise ValueError("Take lane {0} has clips ending after position {1} ({2}); the imported "
+                             "file would overwrite them".format(index, position, ", ".join(later)))
         clip = lane.create_audio_clip(path, position)
         if clip is None:
             raise RuntimeError("Live did not return the created take-lane clip; inspect get_take_lanes")
         yield
-        clip.looping = False
-        clip.name = name
-        window = {"loop_start": start, "loop_end": end,
-                  "start_marker": start, "end_marker": end}
-        for step in self._apply_windows([(clip, window)]):
-            yield step
+        try:
+            clip.looping = False
+            clip.name = name
+            window = {"loop_start": start, "loop_end": end,
+                      "start_marker": start, "end_marker": end}
+            for step in self._apply_windows([(clip, window)]):
+                yield step
+        except Exception as e:
+            raise RuntimeError("Setting the created take-lane clip's window failed ({0}); "
+                               "clip left in place, inspect get_take_lanes".format(e))
         clips = list(lane.arrangement_clips)
         matches = [i for i, item in enumerate(clips) if item == clip]
         if (len(matches) != 1 or abs(clip.start_time - position) > CLIP_TIME_TOLERANCE

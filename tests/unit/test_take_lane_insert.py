@@ -89,16 +89,53 @@ def test_invalid_track_never_mutates(target, index, tool):
     target.track.create_take_lane.assert_not_called()
 
 
-@pytest.mark.parametrize('tool', ['insert_take_lane', 'create_take_lane_audio_clip'])
-def test_midi_track_refused(target, tool):
+def test_midi_track_refused_for_audio_clip(target):
     target.track.has_audio_input = False
     target.track.has_midi_input = True
-    params = target.params if tool == 'create_take_lane_audio_clip' else {}
-    reply = command(target.script, tool, **params)
+    reply = command(target.script, 'create_take_lane_audio_clip', **target.params)
     assert reply['status'] == 'error'
     assert 'audio track' in reply['message']
     target.lane.create_audio_clip.assert_not_called()
-    target.track.create_take_lane.assert_not_called()
+
+
+def test_insert_on_midi_track(target):
+    target.track.has_audio_input = False
+    target.track.has_midi_input = True
+    result = command(target.script, 'insert_take_lane')
+    assert result == {'status': 'success', 'result': {'track_index': 0, 'lane_index': 3,
+                                                    'lane_count': 4}}
+    target.track.create_take_lane.assert_called_once_with()
+
+
+@pytest.mark.parametrize('existing', [(64., 68.), (12., 20.)])
+def test_lane_clip_after_position_refused(target, existing):
+    kept = Clip('Earlier take', *existing)
+    target.lane.arrangement_clips.append(kept)
+    reply = command(target.script, 'create_take_lane_audio_clip', **target.params)
+    assert reply['status'] == 'error', reply
+    assert 'Earlier take' in reply['message']
+    target.lane.create_audio_clip.assert_not_called()
+    assert target.lane.arrangement_clips == [kept]
+
+
+def test_lane_clip_before_position_allowed(target):
+    target.lane.arrangement_clips.append(Clip('Earlier take', 0., 16.))
+    reply = command(target.script, 'create_take_lane_audio_clip', **target.params)
+    assert reply['status'] == 'success', reply
+    assert reply['result']['clip']['clip_index'] == 1
+
+
+def test_window_failure_keeps_clip_and_hints(target):
+    def fail(windows):
+        yield
+        raise RuntimeError('end_marker past file length')
+
+    target.script._apply_windows = fail
+    reply = command(target.script, 'create_take_lane_audio_clip', **target.params)
+    assert reply['status'] == 'error'
+    assert 'end_marker past file length' in reply['message']
+    assert 'clip left in place' in reply['message']
+    assert len(target.lane.arrangement_clips) == 1
 
 
 def test_wrong_readback_is_error_without_deletion(target):
