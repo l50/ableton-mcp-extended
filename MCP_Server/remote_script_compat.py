@@ -64,6 +64,7 @@ TOOL_COMMANDS: dict[str, tuple[str, ...]] = {
     "create_clip": ("create_clip",),
     "create_cue_point": ("get_session_info", "create_cue_point"),
     "create_midi_track": ("create_midi_track",),
+    "create_take_lane_audio_clip": ("create_take_lane_audio_clip",),
     "cut_time": ("get_recording_status", "get_arrangement_info", "get_cue_points", "set_song_time"),
     "delete_arrangement_clip": ("delete_arrangement_clip",),
     "delete_cue_point": ("get_session_info", "delete_cue_point"),
@@ -142,6 +143,7 @@ TOOL_COMMANDS: dict[str, tuple[str, ...]] = {
     "get_track_volume": ("get_track_volume",),
     # It also reports the selected track, and says so when it cannot.
     "get_ui_state": ("get_recording_status",),
+    "insert_take_lane": ("insert_take_lane",),
     "insert_time": (
         "get_recording_status",
         "get_arrangement_info",
@@ -329,6 +331,7 @@ LEGACY_STEPS: tuple[tuple[str | None, tuple[str, ...]], ...] = (
         ("get_clip_warp_markers", "add_warp_marker", "move_warp_marker", "remove_warp_marker"),
     ),
     (None, ("back_to_arrangement",)),
+    (None, ("insert_take_lane", "create_take_lane_audio_clip")),
 )
 
 # Probe parameters that keep each read small; anything else gets none.

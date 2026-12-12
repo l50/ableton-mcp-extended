@@ -7,8 +7,8 @@ removes the folder's ``__pycache__`` so Live cannot keep loading the old
 compiled script, and prints what changed. Live loads the new script when it
 restarts.
 
-Run it by path with any Python 3 (``python3 MCP_Server/install_remote_script.py``)
-or as ``ableton-mcp-install-remote-script``. It uses only the standard library.
+Run it by path with any Python 3 (``python3 MCP_Server/install_remote_script.py``).
+It uses only the standard library.
 """
 
 from __future__ import annotations
@@ -184,7 +184,7 @@ def install(
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(
-        prog="ableton-mcp-install-remote-script",
+        prog="install_remote_script.py",
         description="Install this checkout's AbletonMCP Remote Script, keeping a backup.",
     )
     parser.add_argument(

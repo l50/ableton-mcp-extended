@@ -197,7 +197,7 @@ A script from before `get_capabilities` cannot list its commands. The server the
 To update, run this from the checkout and restart Live:
 
 ```bash
-python3 MCP_Server/install_remote_script.py            # or: ableton-mcp-install-remote-script
+python3 MCP_Server/install_remote_script.py
 ```
 
 It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scripts/AbletonMCP/`, keeps the old copy next to it as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes that folder's `__pycache__`, and prints the line counts, the commands added and removed, and where the backup went. Options:

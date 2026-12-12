@@ -5,7 +5,6 @@ from _Framework.ControlSurface import ControlSurface
 import socket
 import hashlib
 import json
-import os
 import math
 import os
 import threading

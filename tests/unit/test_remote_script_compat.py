@@ -313,7 +313,8 @@ def test_freeze_tool_names_itself_for_unknown_commands():
         ("get_cpu_load", set()),
         ("get_selected_track", {"duplicate_track"}),
         ("get_set_tracks", {"comp_take_lane_region"}),
-        ("get_clip_warp_markers", {"back_to_arrangement"}),
+        ("get_clip_warp_markers", {"back_to_arrangement", "insert_take_lane",
+                                   "create_take_lane_audio_clip"}),
     ],
 )
 def test_legacy_script_is_placed_in_history(live, probe, uncertain):
@@ -336,12 +337,14 @@ def test_legacy_probes_send_only_read_commands(live):
 
 
 def test_newest_legacy_script_only_may_lack_its_last_step(live, caplog):
-    live(_legacy_until("get_clip_warp_markers") | {"back_to_arrangement"})
+    live(_legacy_until("get_clip_warp_markers")
+         | {"back_to_arrangement", "insert_take_lane", "create_take_lane_audio_clip"})
     with caplog.at_level(logging.INFO):
         connection.get_ableton_connection()
     (text,) = _warnings(caplog)
     assert "These tools will not work" not in text
-    assert "These may not work: back_to_arrangement." in text
+    assert ("These may not work: back_to_arrangement, create_take_lane_audio_clip, "
+            "insert_take_lane.") in text
     assert remote_script_compat.refusal("back_to_arrangement") is None
 
 
