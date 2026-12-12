@@ -1,10 +1,11 @@
-"""Take lane tools: list a track's take lanes, comp a region onto the main lane, and
-delete a take-lane clip or an empty lane.
+"""Take lane tools: list a track's take lanes, insert a lane, place an audio file's
+window in a lane, comp a region onto the main lane, and delete a take-lane clip or an
+empty lane.
 
-Listing, insertion, audio placement and comping go through the Remote Script; listing changes nothing. Deleting
-drives Live's own UI (see live_take_lane_delete.py), because Live's script API cannot
-delete a take lane and ``Track.delete_clip`` removes a main-lane clip when given a
-take-lane clip.
+Listing, insertion, audio placement and comping go through the Remote Script; listing
+changes nothing. Deleting drives Live's own UI (see live_take_lane_delete.py), because
+Live's script API cannot delete a take lane and ``Track.delete_clip`` removes a main-lane
+clip when given a take-lane clip.
 The delete tools reply with a JSON object, failures included.
 """
 
@@ -180,7 +181,9 @@ def create_take_lane_audio_clip(
     if params["position"] < 0:
         raise ValueError("position must not be negative")
     if params["start_marker"] < 0 or params["end_marker"] <= params["start_marker"]:
-        raise ValueError("start_marker must be nonnegative and end_marker must be after start_marker")
+        raise ValueError(
+            "start_marker must be nonnegative and end_marker must be after start_marker"
+        )
     return _send("create_take_lane_audio_clip", params)
 
 
