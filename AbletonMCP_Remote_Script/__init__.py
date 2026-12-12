@@ -6127,7 +6127,7 @@ class AbletonMCP(ControlSurface):
             raise
 
     def _control_arrangement_view(self, action, track_index=0):
-        """Zoom the time range or move the insertion point horizontally."""
+        """Dispatch arrangement view controls; zoom and scroll act horizontally."""
         try:
             app = self.application()
             if action == "zoom_in":

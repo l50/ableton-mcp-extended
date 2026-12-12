@@ -730,8 +730,9 @@ def set_arrangement_clip_property(
 
 @ableton_tool("controlling arrangement view")
 def control_arrangement_view(ctx: Context, action: str, track_index: int = 0) -> str:
-    """Control the arrangement view without resizing tracks or hiding take lanes.
+    """Control the arrangement view.
 
+    Zoom and scroll actions preserve track heights and take-lane visibility.
     zoom_in/zoom_out narrow/widen the visible time range. Live's API cannot
     scroll the visible Arrangement window: scroll_left/scroll_right move only
     the insertion point earlier/later in time.
