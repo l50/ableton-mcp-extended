@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from MCP_Server import live_take_lane_delete as tl  # noqa: E402
+from MCP_Server import remote_script_compat  # noqa: E402
 from tests.unit.take_lane_fakes import lane, midi_clip, standard_tracks  # noqa: E402
 from tests.unit.test_take_lane_delete import delete_clip, delete_lane, setup  # noqa: E402
 
@@ -419,6 +420,9 @@ def test_old_script_refuses_same_named_lanes_with_message_and_touches_nothing():
     assert result["ok"] is False and result["refused"] is True
     assert "3 take lanes are named 'Lane'" in result["error"]
     assert "a newer Remote Script is needed" in result["error"]
+    assert f"run `{remote_script_compat.update_command()}` and restart Live" in result["error"]
+    assert "install_remote_script.py" in result["error"]
+    assert "MIDI Remote Scripts folder" not in result["error"]
     assert ui.calls == []
     untouched(model, ui, before)
     assert result["identity_available"] is False
@@ -431,6 +435,7 @@ def test_old_script_refuses_an_unnamed_clip_with_message_and_touches_nothing():
     assert result["ok"] is False and result["refused"] is True
     assert "has no name" in result["error"] and "Untitled" in result["error"]
     assert "a newer Remote Script is needed" in result["error"]
+    assert f"run `{remote_script_compat.update_command()}` and restart Live" in result["error"]
     assert ui.calls == []
     untouched(model, ui, before)
 
@@ -441,6 +446,7 @@ def test_old_script_refuses_a_same_named_lane_delete_with_message():
     result = delete_lane(model, ui, lane_no=3)
     assert result["ok"] is False and result["refused"] is True
     assert "a newer Remote Script is needed" in result["error"]
+    assert f"run `{remote_script_compat.update_command()}` and restart Live" in result["error"]
     assert ui.calls == []
     untouched(model, ui, before)
 
@@ -550,6 +556,7 @@ def test_a_script_that_cannot_rename_refuses_a_same_named_lane_and_still_deletes
     before = model.snapshot()
     result = delete_lane(model, ui, lane_no=3)
     assert result["refused"] is True and "a newer Remote Script is needed" in result["error"]
+    assert f"run `{remote_script_compat.update_command()}` and restart Live" in result["error"]
     assert ui.calls == [] and model.renames == []
     untouched(model, ui, before)
     assert delete_clip(model, ui, lane_no=2, clip_no=1)["ok"] is True

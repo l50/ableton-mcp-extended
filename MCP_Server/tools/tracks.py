@@ -138,9 +138,14 @@ def create_midi_track(ctx: Context, index: int = -1) -> str:
     Create a new MIDI track in the Ableton session.
 
     Parameters:
-    - index: The index to insert the track at (-1 = end of list)
+    - index: 1-based position to insert the track at (1 = first track, -1 = end of list).
     """
-    result = connection.get_ableton_connection().send_command("create_midi_track", {"index": index})
+    if isinstance(index, bool) or not isinstance(index, int):
+        raise ValueError(f"index must be a 1-based integer or -1, got {index!r}")
+    wire_index = -1 if index == -1 else to_zero_based(index, "index")
+    result = connection.get_ableton_connection().send_command(
+        "create_midi_track", {"index": wire_index}
+    )
     return f"Created new MIDI track: {result.get('name', 'unknown')}"
 
 

@@ -163,14 +163,14 @@ def _plugin_window_socket():
 
 def test_plugin_window_without_a_fake_driver_raises_instead_of_running():
     with pytest.raises(ScreenAccessBlocked):
-        live_plugin_window.capture_device_window(0, 0, live=_plugin_window_socket())
+        live_plugin_window.capture_device_window(1, 1, live=_plugin_window_socket())
 
 
 def test_plugin_window_tool_without_a_fake_driver_raises_instead_of_running(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     with patch.object(connection, "get_ableton_connection", return_value=_plugin_window_socket()):
         with pytest.raises(ScreenAccessBlocked):
-            tools.plugin_window.capture_device_window(CTX, 0, 0)
+            tools.plugin_window.capture_device_window(CTX, 1, 1)
 
 
 def test_plugin_window_screen_capturer_raises_instead_of_running(tmp_path):

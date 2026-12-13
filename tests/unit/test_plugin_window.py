@@ -28,7 +28,7 @@ from tests.unit.plugin_window_fakes import (
 LIVE_BUNDLE = "com.ableton.live"
 
 
-def run(world, track=0, device=0, tmp_path=None, ui=None, live=None, capturer=None, **kw):
+def run(world, track=1, device=1, tmp_path=None, ui=None, live=None, capturer=None, **kw):
     d = deps(world, ui=ui, live=live, capturer=capturer, tmp_dir=tmp_path)
     return pw.capture_device_window(track, device, **kw, **d), d
 
@@ -43,19 +43,20 @@ def pngs_in(directory):
 def test_captures_a_vst_window_by_its_window_id(tmp_path):
     world = PluginWorld()
     out = tmp_path / "amp.png"
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out))
     assert reply["ok"] is True, reply
     window_id = reply["window"]["id"]
     assert d["capturer"].calls[0][0] == window_id
     assert reply["path"] == str(out) and out.read_bytes() == png_bytes()
-    assert reply["device"] == {"track_index": 0, "track": "Guitar", "device_index": 0,
+    assert reply["device"] == {"track_index": 1, "track": "Guitar", "device_index": 1,
                                "name": "Amp Sim", "class_name": VST, "format": "VST"}
+    assert reply["requested"]["track_index"] == 1 and reply["requested"]["device_index"] == 1
     assert reply["title"] == "Amp Sim/Guitar" and reply["window"]["title"] == reply["title"]
 
 
 def test_captures_an_au_window(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 1, 0, tmp_path, output_path=str(tmp_path / "bass.png"))
+    reply, _ = run(world, 2, 1, tmp_path, output_path=str(tmp_path / "bass.png"))
     assert reply["ok"] is True, reply
     assert reply["device"]["format"] == "AU" and reply["device"]["class_name"] == AU
     assert reply["title"] == "Bass Synth/Bass"
@@ -63,7 +64,7 @@ def test_captures_an_au_window(tmp_path):
 
 def test_reply_gives_the_window_title_and_size_title_and_size(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["title"] == "Amp Sim/Guitar"
     assert reply["size"] == {"width_px": 480, "height_px": 320}
     assert (reply["window"]["width"], reply["window"]["height"]) == (480, 320)
@@ -71,7 +72,7 @@ def test_reply_gives_the_window_title_and_size_title_and_size(tmp_path):
 
 def test_the_default_location_is_a_temporary_folder_of_the_tools_own(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 0, 0, tmp_path)
+    reply, _ = run(world, 1, 1, tmp_path)
     assert reply["ok"] is True, reply
     folder = os.path.dirname(reply["path"])
     assert os.path.dirname(folder) == str(tmp_path)
@@ -83,7 +84,7 @@ def test_the_window_is_found_by_the_opening_button_not_by_being_frontmost(tmp_pa
     world = PluginWorld()
     world.windows.append({"id": 3999, "title": "Amp Sim/Keys", "track": 2, "device": 0,
                           "pid": LIVE["pid"], "x": 0, "y": 0, "w": 480, "h": 320})
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True, reply
     assert d["capturer"].calls[0][0] != 3999
 
@@ -93,7 +94,7 @@ def test_a_window_of_another_app_is_never_chosen(tmp_path):
     world.foreign.append({"id": 8888, "name": "Amp Sim", "x": 0, "y": 0, "w": 480, "h": 320,
                           "layer": 0, "onscreen": True})
     world.open_window(0, 0)
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=True)
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=True)
     assert reply["ok"] is True, reply
     assert d["capturer"].calls[0][0] == world.window_for(0, 0)["id"]
     assert 8888 not in [c[0] for c in d["capturer"].calls]
@@ -105,7 +106,7 @@ def test_a_window_of_another_app_is_never_chosen(tmp_path):
 def test_a_window_found_open_is_captured_without_pressing_any_button(tmp_path):
     world = PluginWorld()
     world.open_window(0, 0)
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True, reply
     assert reply["window"]["was_open"] is True
     assert "pw_press_device_button" not in [c["op"] for c in d["driver"].calls]
@@ -114,7 +115,7 @@ def test_a_window_found_open_is_captured_without_pressing_any_button(tmp_path):
 
 def test_the_default_puts_a_window_it_opened_back_closed(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True
     assert reply["window"] == {**reply["window"], "was_open": False, "open_after": False,
                                "left": "closed"}
@@ -124,14 +125,14 @@ def test_the_default_puts_a_window_it_opened_back_closed(tmp_path):
 def test_the_default_leaves_a_window_found_open_open(tmp_path):
     world = PluginWorld()
     world.open_window(0, 0)
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["window"]["open_after"] is True and reply["window"]["left"] == "open"
     assert world.open_pairs() == [(0, 0)]
 
 
 def test_leave_open_true_leaves_a_window_it_opened_open_and_reads_it_back(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=True)
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=True)
     assert reply["ok"] is True
     assert reply["window"]["open_after"] is True and reply["window"]["left"] == "open"
     assert world.open_pairs() == [(0, 0)]
@@ -140,7 +141,7 @@ def test_leave_open_true_leaves_a_window_it_opened_open_and_reads_it_back(tmp_pa
 def test_leave_open_false_closes_a_window_found_open_and_reads_it_back(tmp_path):
     world = PluginWorld()
     world.open_window(0, 0)
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=False)
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=False)
     assert reply["ok"] is True
     assert reply["window"]["was_open"] is True and reply["window"]["open_after"] is False
     assert world.open_pairs() == []
@@ -149,7 +150,7 @@ def test_leave_open_false_closes_a_window_found_open_and_reads_it_back(tmp_path)
 def test_a_window_that_stays_open_when_it_should_close_makes_the_reply_not_ok(tmp_path):
     world = PluginWorld()
     world.close_fails = True
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=False)
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=False)
     assert reply["ok"] is False
     assert "still open" in reply["error"]
     assert reply["window"]["open_after"] is True
@@ -158,7 +159,7 @@ def test_a_window_that_stays_open_when_it_should_close_makes_the_reply_not_ok(tm
 # ── two windows at once, look-alike windows ─────────────────────
 
 
-@pytest.mark.parametrize("wanted", [(0, 0), (2, 0)])
+@pytest.mark.parametrize("wanted", [(1, 1), (3, 1)])
 def test_two_windows_open_each_request_gets_its_own_device_window(tmp_path, wanted):
     world = PluginWorld(title_style="device")          # two "Amp Sim" windows, same title
     world.open_window(0, 0)
@@ -166,7 +167,7 @@ def test_two_windows_open_each_request_gets_its_own_device_window(tmp_path, want
     reply, d = run(world, *wanted, tmp_path, output_path=str(tmp_path / "a.png"), leave_open=True)
     assert reply["ok"] is True, reply
     captured = d["capturer"].calls[0][0]
-    assert captured == world.window_for(*wanted)["id"]
+    assert captured == world.window_for(wanted[0] - 1, wanted[1] - 1)["id"]
     assert sorted(world.open_pairs()) == [(0, 0), (2, 0)]
     assert any("closing and reopening" in m for m in reply["matched_on"])
 
@@ -175,7 +176,7 @@ def test_two_windows_with_distinct_titles_are_told_apart_by_title(tmp_path):
     world = PluginWorld(title_style="device_track")
     world.open_window(0, 0)
     world.open_window(1, 0)
-    reply, d = run(world, 1, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 2, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True, reply
     assert d["capturer"].calls[0][0] == world.window_for(1, 0)["id"]
     assert "pw_press_device_button" not in [c["op"] for c in d["driver"].calls]
@@ -189,7 +190,7 @@ def test_wrong_window_refused_when_the_window_cannot_be_identified(tmp_path):
     world.open_window(2, 0)
     world.close_fails = True            # toggling cannot tell the look-alikes apart
     out = tmp_path / "a.png"
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out), leave_open=True)
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out), leave_open=True)
     assert reply["ok"] is False
     assert "path" not in reply and not out.exists()
     assert d["capturer"].calls == []
@@ -201,7 +202,7 @@ def test_wrong_window_refused_when_one_press_opens_two_windows(tmp_path):
     world = PluginWorld()
     world.opens_two = True
     out = tmp_path / "a.png"
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out))
     assert reply["ok"] is False and not out.exists()
     assert d["capturer"].calls == []
     assert "2 new windows" in reply["error"]
@@ -213,7 +214,7 @@ def test_wrong_window_refused_when_no_window_of_the_device_can_be_found_open(tmp
     world.open_window(0, 0)
     world.windows[0]["pid"] = 999          # the only window belongs to another process
     out = tmp_path / "a.png"
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out))
     assert reply["ok"] is False and not out.exists()
     assert d["capturer"].calls == []
     assert "cannot tell which window" in reply["error"]
@@ -226,7 +227,7 @@ def test_wrong_window_refused_when_no_window_of_the_device_can_be_found_open(tmp
 def test_invalid_png_is_refused_with_no_file_left_and_the_window_put_back(tmp_path, kind):
     world = PluginWorld()
     out = tmp_path / "a.png"
-    reply, d = run(world, 0, 0, tmp_path, capturer=FakeCapturer(world, kind=kind),
+    reply, d = run(world, 1, 1, tmp_path, capturer=FakeCapturer(world, kind=kind),
                    output_path=str(out))
     assert reply["ok"] is False
     assert "path" not in reply and not out.exists()
@@ -240,7 +241,7 @@ def test_invalid_png_is_refused_with_no_file_left_and_the_window_put_back(tmp_pa
 def test_a_capture_that_raises_leaves_no_file_and_restores_the_state(tmp_path):
     world = PluginWorld(selected=(2,))
     out = tmp_path / "a.png"
-    reply, _ = run(world, 0, 0, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
+    reply, _ = run(world, 1, 1, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
                    output_path=str(out))
     assert reply["ok"] is False and not out.exists()
     assert world.selected == [2] and world.open_pairs() == []
@@ -254,7 +255,7 @@ def test_no_overwrite_of_an_existing_file_and_nothing_touched(tmp_path):
     world = PluginWorld()
     out = tmp_path / "a.png"
     out.write_bytes(b"precious")
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out))
     assert reply["ok"] is False and "already exists" in reply["error"]
     assert out.read_bytes() == b"precious"
     assert d["driver"].calls == [] and d["live"].calls == []
@@ -264,7 +265,7 @@ def test_no_overwrite_unless_asked(tmp_path):
     world = PluginWorld()
     out = tmp_path / "a.png"
     out.write_bytes(b"old")
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(out), overwrite=True)
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(out), overwrite=True)
     assert reply["ok"] is True, reply
     assert out.read_bytes() == png_bytes()
 
@@ -272,13 +273,13 @@ def test_no_overwrite_unless_asked(tmp_path):
 @pytest.mark.parametrize("bad", ["a.txt", "a", ""])
 def test_the_output_path_must_be_a_png_file(tmp_path, bad):
     world = PluginWorld()
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / bad) if bad else bad)
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / bad) if bad else bad)
     assert reply["ok"] is False and d["driver"].calls == []
 
 
 def test_the_output_folder_must_exist(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "nope" / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "nope" / "a.png"))
     assert reply["ok"] is False and "folder" in reply["error"]
     assert d["driver"].calls == []
 
@@ -288,7 +289,7 @@ def test_the_output_folder_must_exist(tmp_path):
 
 def test_not_a_plugin_is_a_clear_error_and_nothing_is_clicked(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 2, 2, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False
     assert "not a plug-in" in reply["error"] and "Reverb" in reply["error"]
     assert d["driver"].inputs() == []
@@ -296,29 +297,38 @@ def test_not_a_plugin_is_a_clear_error_and_nothing_is_clicked(tmp_path):
 
 def test_a_device_index_out_of_range_is_a_clear_error(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 0, 5, tmp_path, output_path=str(tmp_path / "a.png"))
-    assert reply["ok"] is False and "no device 5" in reply["error"]
+    reply, d = run(world, 1, 6, tmp_path, output_path=str(tmp_path / "a.png"))
+    assert reply["ok"] is False and "no device 6" in reply["error"]
     assert d["driver"].inputs() == []
 
 
 def test_a_track_index_out_of_range_is_a_clear_error(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 9, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 10, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False
 
 
-@pytest.mark.parametrize("track, device", [(-1, 0), (0, -1), ("0", 0), (0, 1.5), (True, 0)])
-def test_arguments_must_be_whole_non_negative_numbers(tmp_path, track, device):
+@pytest.mark.parametrize("track, device, expected", [
+    (0, 1, "track_index must be >= 1 (1-based), got 0"),
+    (1, 0, "device_index must be >= 1 (1-based), got 0"),
+    (-1, 1, "track_index must be >= 1 (1-based), got -1"),
+    (1, -1, "device_index must be >= 1 (1-based), got -1"),
+    ("1", 1, "track_index must be a 1-based integer"),
+    (1, 1.5, "device_index must be a 1-based integer"),
+    (True, 1, "track_index must be a 1-based integer"),
+])
+def test_arguments_must_be_one_based_integers(tmp_path, track, device, expected):
     world = PluginWorld()
     reply, d = run(world, track, device, tmp_path)
     assert reply["ok"] is False
+    assert expected in reply["error"]
     assert d["driver"].calls == [] and d["live"].calls == []
 
 
 def test_tracks_with_the_same_name_are_told_apart_by_their_position(tmp_path):
     world = PluginWorld(tracks=[("Gtr", [Device("Amp", VST)]), ("Gtr", [Device("Amp", VST)])],
                         selected=(0,))
-    reply, d = run(world, 1, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 2, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True, reply
     assert [c["index"] for c in d["driver"].calls if c["op"] == "pw_select_track"] == [1, 0]
     assert world.selected == [0]
@@ -328,7 +338,7 @@ def test_a_window_that_will_not_open_is_a_clear_error_and_the_state_is_restored(
     world = PluginWorld(selected=(2,))
     world.open_fails = True
     out = tmp_path / "a.png"
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(out))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(out))
     assert reply["ok"] is False and not out.exists()
     assert "did not open" in reply["error"]
     assert world.selected == [2] and reply["selection"]["restored"] is True
@@ -339,7 +349,7 @@ def test_a_device_button_that_cannot_be_found_is_a_clear_error(tmp_path):
     world = PluginWorld()
     ui = FakePluginUI(world)
     ui.op_pw_device_button = lambda device_index, device_name: {"ok": True, "found": False}
-    reply, _ = run(world, 0, 0, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and "window button" in reply["error"]
     assert world.selected == [0]
 
@@ -354,7 +364,7 @@ def test_a_device_button_that_cannot_be_found_is_a_clear_error(tmp_path):
 def test_unsafe_ui_refuses_and_clicks_nothing(tmp_path, state):
     world = PluginWorld()
     ui = FakePluginUI(world, **state)
-    reply, d = run(world, 0, 0, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and reply["unsafe_reasons"]
     assert ui.inputs() == [] and d["capturer"].calls == []
     assert world.selected == [0]
@@ -363,14 +373,14 @@ def test_unsafe_ui_refuses_and_clicks_nothing(tmp_path, state):
 def test_unsafe_ui_when_live_is_playing_refuses(tmp_path):
     world = PluginWorld()
     world.playing = True
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and d["driver"].inputs() == []
     assert "playing" in " ".join(reply["unsafe_reasons"])
 
 
 def test_the_guard_runs_before_the_first_ui_input(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 2, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 3, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     ops = [c["op"] for c in d["driver"].calls]
     assert ops.index("ui_state") < ops.index("pw_select_track")
 
@@ -380,7 +390,7 @@ def test_the_guard_runs_before_the_first_ui_input(tmp_path):
 
 def test_selection_restored_after_opening_a_device_on_another_track(tmp_path):
     world = PluginWorld(selected=(1,))
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True, reply
     assert world.selected == [1]
     assert reply["selection"] == {"before": ["Bass"], "after": ["Bass"], "restored": True}
@@ -388,7 +398,7 @@ def test_selection_restored_after_opening_a_device_on_another_track(tmp_path):
 
 def test_selection_not_touched_when_the_track_is_already_selected(tmp_path):
     world = PluginWorld(selected=(0,))
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert "pw_select_track" not in [c["op"] for c in d["driver"].calls]
     assert reply["selection"]["restored"] is True
 
@@ -406,7 +416,7 @@ def test_selection_that_cannot_be_put_back_makes_the_reply_not_ok(tmp_path):
         return original(index)
 
     ui.op_pw_select_track = flaky
-    reply, _ = run(world, 0, 0, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, ui=ui, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False
     assert reply["selection"]["restored"] is False and "selection" in reply["error"]
     assert "Bass" in reply["state_left"]
@@ -414,14 +424,14 @@ def test_selection_that_cannot_be_put_back_makes_the_reply_not_ok(tmp_path):
 
 def test_selection_restored_when_a_step_fails_midway(tmp_path):
     world = PluginWorld(selected=(2,))
-    reply, _ = run(world, 0, 0, tmp_path, capturer=FakeCapturer(world, kind="empty"),
+    reply, _ = run(world, 1, 1, tmp_path, capturer=FakeCapturer(world, kind="empty"),
                    output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and world.selected == [2]
 
 
 def test_several_selected_tracks_cannot_be_put_back_and_are_refused_up_front(tmp_path):
     world = PluginWorld(selected=(0, 1))
-    reply, d = run(world, 2, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 3, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and "which single track is selected" in reply["error"]
     assert d["driver"].inputs() == []
 
@@ -431,7 +441,7 @@ def test_several_selected_tracks_cannot_be_put_back_and_are_refused_up_front(tmp
 
 def test_input_record_has_every_input_aimed_at_live_and_no_mouse_click(tmp_path):
     world = PluginWorld(selected=(1,))
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     sent = reply["input"]["sent"]
     assert sent and all(item["target_bundle"] == LIVE_BUNDLE for item in sent)
     assert reply["input"]["mouse_clicks"] == 0
@@ -441,7 +451,7 @@ def test_input_record_has_every_input_aimed_at_live_and_no_mouse_click(tmp_path)
 
 def test_input_record_shows_frontmost_and_pointer_before_and_after(tmp_path):
     world = PluginWorld()
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["frontmost"] == {"before": TERMINAL, "after": TERMINAL, "restored": True,
                                   "live_took_focus": True}
     assert reply["input"]["pointer_before"] == reply["input"]["pointer_after"]
@@ -450,7 +460,7 @@ def test_input_record_shows_frontmost_and_pointer_before_and_after(tmp_path):
 
 def test_the_frontmost_app_is_put_back_when_live_took_focus(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert world.front == TERMINAL
     activations = [c for c in d["driver"].calls if c["op"] == "pw_activate"]
     assert [a["pid"] for a in activations] == [TERMINAL["pid"]]
@@ -459,7 +469,7 @@ def test_the_frontmost_app_is_put_back_when_live_took_focus(tmp_path):
 
 def test_no_activation_when_live_was_frontmost_all_along(tmp_path):
     world = PluginWorld(front=LIVE)
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert "pw_activate" not in [c["op"] for c in d["driver"].calls]
     assert reply["frontmost"]["restored"] is True
 
@@ -467,7 +477,7 @@ def test_no_activation_when_live_was_frontmost_all_along(tmp_path):
 def test_a_frontmost_app_that_cannot_be_put_back_makes_the_reply_not_ok(tmp_path):
     world = PluginWorld()
     world.restore_front_fails = True
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and reply["frontmost"]["restored"] is False
     assert "frontmost" in reply["error"] and reply["path"]       # the capture itself succeeded
 
@@ -475,7 +485,7 @@ def test_a_frontmost_app_that_cannot_be_put_back_makes_the_reply_not_ok(tmp_path
 def test_a_moved_pointer_is_reported_without_failing_the_capture(tmp_path):
     world = PluginWorld()
     world.pointer_moves = True
-    reply, _ = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True and reply["input"]["pointer_unmoved"] is False
     assert any("pointer" in w for w in reply["warnings"])
 
@@ -483,7 +493,7 @@ def test_a_moved_pointer_is_reported_without_failing_the_capture(tmp_path):
 def test_capture_works_while_live_is_not_the_frontmost_application(tmp_path):
     world = PluginWorld(front=TERMINAL)
     world.live_steals_front = False        # opening the window does not bring Live forward
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True and reply["frontmost"]["live_took_focus"] is False
     assert d["capturer"].calls and world.front == TERMINAL
 
@@ -585,7 +595,7 @@ def test_validate_png_refuses_an_implausibly_large_size(tmp_path):
 
 def playing_run(world, spec, tmp_path, **kw):
     out = kw.pop("output_path", str(tmp_path / "seq.png"))
-    return run(world, 0, 0, tmp_path, while_playing=spec, output_path=out, **kw)
+    return run(world, 1, 1, tmp_path, while_playing=spec, output_path=out, **kw)
 
 
 def test_while_playing_captures_a_numbered_sequence_between_two_beats(tmp_path):
@@ -793,7 +803,7 @@ def test_never_arms_or_records_and_refuses_when_live_is_recording(tmp_path):
 
 def test_the_playback_commands_are_only_sent_when_while_playing_is_asked_for(tmp_path):
     world = PluginWorld()
-    reply, d = run(world, 0, 0, tmp_path, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is True
     assert not {"start_playback", "stop_playback", "set_song_time"} & set(d["live"].commands())
 
@@ -804,7 +814,7 @@ def test_the_playback_commands_are_only_sent_when_while_playing_is_asked_for(tmp
 def test_a_lost_socket_is_reported_as_a_failure_reply_not_raised(tmp_path):
     world = PluginWorld()
     live = FakeLive(world, fail={"get_track_info"})
-    reply, d = run(world, 0, 0, tmp_path, live=live, output_path=str(tmp_path / "a.png"))
+    reply, d = run(world, 1, 1, tmp_path, live=live, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False and "Not connected" in reply["error"]
     assert d["driver"].inputs() == []
 
@@ -812,7 +822,7 @@ def test_a_lost_socket_is_reported_as_a_failure_reply_not_raised(tmp_path):
 def test_a_failed_step_after_opening_the_window_closes_it_again(tmp_path):
     world = PluginWorld()
     capturer = FakeCapturer(world, fail_on={1})
-    reply, _ = run(world, 0, 0, tmp_path, capturer=capturer, output_path=str(tmp_path / "a.png"))
+    reply, _ = run(world, 1, 1, tmp_path, capturer=capturer, output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False
     assert world.open_pairs() == []
     assert reply["window"]["open_after"] is False
@@ -821,7 +831,7 @@ def test_a_failed_step_after_opening_the_window_closes_it_again(tmp_path):
 def test_restored_on_failure_a_window_found_open_stays_open(tmp_path):
     world = PluginWorld()
     world.open_window(0, 0)
-    reply, _ = run(world, 0, 0, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
+    reply, _ = run(world, 1, 1, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
                    output_path=str(tmp_path / "a.png"), leave_open=False)
     assert reply["ok"] is False
     assert world.open_pairs() == [(0, 0)]          # a failed run changes nothing it found
@@ -829,7 +839,7 @@ def test_restored_on_failure_a_window_found_open_stays_open(tmp_path):
 
 def test_restored_on_failure_window_selection_and_frontmost_all_come_back(tmp_path):
     world = PluginWorld(selected=(2,))
-    reply, _ = run(world, 0, 0, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
+    reply, _ = run(world, 1, 1, tmp_path, capturer=FakeCapturer(world, fail_on={1}),
                    output_path=str(tmp_path / "a.png"))
     assert reply["ok"] is False
     assert world.open_pairs() == [] and world.selected == [2] and world.front == TERMINAL

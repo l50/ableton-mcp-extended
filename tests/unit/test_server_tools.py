@@ -86,9 +86,15 @@ SIMPLE_CASES = [
      {"get_track_info": {"name": "Bass"}}, "get_track_info",
      {"track_index": 1, "include_clip_slots": True},
      ['"name": "Bass"']),
+    ("create_midi_track_first", tools.tracks.create_midi_track, {"index": 1},
+     {"create_midi_track": {"name": "1-MIDI"}}, "create_midi_track", {"index": 0},
+     ["Created new MIDI track: 1-MIDI"]),
     ("create_midi_track", tools.tracks.create_midi_track, {"index": 3},
-     {"create_midi_track": {"name": "4-MIDI"}}, "create_midi_track", {"index": 3},
-     ["Created new MIDI track: 4-MIDI"]),
+     {"create_midi_track": {"name": "3-MIDI"}}, "create_midi_track", {"index": 2},
+     ["Created new MIDI track: 3-MIDI"]),
+    ("create_midi_track_append", tools.tracks.create_midi_track, {"index": -1},
+     {"create_midi_track": {"name": "5-MIDI"}}, "create_midi_track", {"index": -1},
+     ["Created new MIDI track: 5-MIDI"]),
     ("create_midi_track_unnamed", tools.tracks.create_midi_track, {},
      {}, "create_midi_track", {"index": -1}, ["Created new MIDI track: unknown"]),
     ("set_track_name", tools.tracks.set_track_name, {"track_index": 1, "name": "Lead"},
@@ -265,6 +271,8 @@ def test_tool_reports_connection_error(tool, kwargs, expected):
 
 @pytest.mark.parametrize("tool,kwargs", [
     (tools.tracks.get_track_info, {"track_index": 0}),
+    (tools.tracks.create_midi_track, {"index": 0}),
+    (tools.tracks.create_midi_track, {"index": -2}),
     (tools.clips.create_clip, {"track_index": 1, "clip_index": 0}),
     (tools.clips.fire_clip, {"track_index": 0, "clip_index": 1}),
     (tools.tracks.set_track_volume, {"track_index": -1, "volume": 0.5}),
@@ -272,6 +280,13 @@ def test_tool_reports_connection_error(tool, kwargs, expected):
 def test_tools_reject_zero_based_indices(tool, kwargs):
     out, fake = run_tool(tool, **kwargs)
     assert "must be >= 1 (1-based)" in out
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("bad_index", [True, False, "1", 1.5])
+def test_create_midi_track_rejects_non_integer_index(bad_index):
+    out, fake = run_tool(tools.tracks.create_midi_track, index=bad_index)
+    assert "index must be a 1-based integer or -1" in out
     assert fake.calls == []
 
 

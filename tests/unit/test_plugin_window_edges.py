@@ -11,7 +11,7 @@ from tests.unit.plugin_window_fakes import FakeLive, FakePluginUI, PluginWorld, 
 def run(world, tmp_path, ui=None, live=None, **kw):
     d = deps(world, ui=ui, live=live, tmp_dir=tmp_path)
     kw.setdefault("output_path", str(tmp_path / "a.png"))
-    return pw.capture_device_window(0, 0, **kw, **d), d
+    return pw.capture_device_window(1, 1, **kw, **d), d
 
 
 def test_edges_an_output_path_that_is_a_folder_is_refused(tmp_path):
@@ -56,7 +56,7 @@ def test_edges_a_selection_that_never_reads_back_as_the_track_is_an_error(tmp_pa
     world = PluginWorld(selected=(1,))
     world.select_fails = True
     reply, _ = run(world, tmp_path)
-    assert reply["ok"] is False and "could not select track 0" in reply["error"]
+    assert reply["ok"] is False and "could not select track 1" in reply["error"]
 
 
 def test_edges_a_window_button_whose_state_cannot_be_read_is_an_error(tmp_path):
@@ -223,7 +223,7 @@ def test_edges_the_default_live_connection_is_used_when_none_is_given(monkeypatc
             raise ConnectionError("no live")
 
     monkeypatch.setattr(connection, "get_ableton_connection", lambda: Boom())
-    reply = pw.capture_device_window(0, 0)
+    reply = pw.capture_device_window(1, 1)
     assert reply["ok"] is False and "no live" in reply["error"]
 
 
@@ -238,7 +238,7 @@ def test_edges_a_file_that_appears_while_capturing_is_not_overwritten(tmp_path):
         out.write_bytes(b"someone else")
 
     d["capturer"].capture = capture_then_collide
-    reply = pw.capture_device_window(0, 0, output_path=str(out), **d)
+    reply = pw.capture_device_window(1, 1, output_path=str(out), **d)
     assert reply["ok"] is False and "appeared meanwhile" in reply["error"]
     assert out.read_bytes() == b"someone else"
     assert not [n for n in os.listdir(tmp_path) if n.endswith(".part.png")]

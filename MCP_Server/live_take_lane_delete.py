@@ -51,7 +51,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from MCP_Server import live_export, live_time_edit, live_ui_state
+from MCP_Server import live_export, live_time_edit, live_ui_state, remote_script_compat
 from MCP_Server.live_track_delay import resolve_track
 
 CLIP = "clip"
@@ -69,8 +69,8 @@ TEMP_NAME_PREFIX = "mcp-delete-"
 HEADER_ATTEMPTS = 6
 HEADER_POLL_SECONDS = 0.4
 NEWER_SCRIPT = (
-    "a newer Remote Script is needed (install the AbletonMCP script from this version in "
-    "Live's MIDI Remote Scripts folder and restart Live)"
+    "a newer Remote Script is needed "
+    f"(run `{remote_script_compat.update_command()}` and restart Live)"
 )
 # Reads of the identity right after a click: Live updates the detail clip a moment after it.
 IDENTITY_ATTEMPTS = 3
