@@ -30,32 +30,33 @@ https://github.com/user-attachments/assets/d6ef2de5-bdeb-4097-acc0-67d70f7f85b3
 This project provides comprehensive, programmatic control over the Ableton Live environment.
 
 * **Session and Transport Control:**
-    * Start and stop playback.
-    * Get session info, including tempo, time signature, and track count.
+    * Start and stop playback (`start_playback`, `stop_playback`), set tempo (`set_tempo`), and switch Live views (`set_ableton_view`).
+    * Read session info (`get_session_info`), including tempo, time signature, and track counts, and check Remote Script compatibility (`get_server_info`).
     * Read Live's current audio CPU load (average and peak process usage) with `get_cpu_load`.
-    * Manage scenes: create, delete, rename, and fire.
 
 * **Track Management:**
-    * Create, duplicate (`duplicate_track`), rename, select (`select_track`), and get detailed information for MIDI and audio tracks. `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change. See [Duplicating tracks](#duplicating-tracks).
-    * Control track properties: volume, panning, mute, solo, and arm. Mixer setters refuse silent linked changes when the target track is part of a multi-track selection unless `allow_linked=True` is passed. See [Multi-track selection and linked mixer changes](#multi-track-selection-and-linked-mixer-changes).
-    * Set a track's input type/channel and monitoring (In/Auto/Off) by the names Live shows.
+    * Create (`create_midi_track`), duplicate (`duplicate_track`), rename (`set_track_name`), select (`select_track`), delete (`delete_track`, with `get_track_deletion_status` for Ableton's minimum-track rule), and inspect MIDI, audio, group, return, and master tracks (`get_track_info`, `list_tracks`). `select_track` sets Live's selected track directly and reads it back, with no undo step or device-chain change. See [Duplicating tracks](#duplicating-tracks).
+    * Read and control track mixer properties: volume (`get_track_volume`, `set_track_volume`), panning (`set_track_panning`), mute (`set_track_mute`), solo (`set_track_solo`), and arm (`set_track_arm`). Mixer setters refuse silent linked changes when the target track is part of a multi-track selection unless `allow_linked=True` is passed. See [Multi-track selection and linked mixer changes](#multi-track-selection-and-linked-mixer-changes).
+    * Inspect routing options (`get_track_routing_options`) and set a track's input type/channel (`set_track_input`) and monitoring (In/Auto/Off, `set_track_monitoring`) by the names Live shows.
     * Address tracks by number, name, or return letter, with an `expect_name` guard so a write fails instead of hitting the wrong track.
-    * Change several tracks' mute/solo/arm/input/monitoring in one validated batch, with a dry run.
+    * Change several tracks' mute/solo/arm/input/monitoring in one validated batch, with a dry run (`set_tracks_state`).
     * Check what is armed and what would record before recording (`get_recording_status`), and list every track compactly (`list_tracks`).
     * Sample track, return and Main output meters over a window (`get_output_meters`) to see which tracks are passing signal, returning peak and average levels in both dBFS and Live's raw 0-1 scale.
-    * Manage track grouping and folding states.
+    * Inspect track grouping, fold state, and visibility (`get_track_info`, `list_tracks`), and collapse or expand tracks in the Arrangement (`control_arrangement_view`).
 
-* **MIDI Clip and Note Manipulation:**
-    * Create and name MIDI clips with specified lengths.
-    * Add, delete, transpose, and quantize notes within clips.
-    * Perform batch edits on multiple notes in a single operation.
-    * Adjust clip loop parameters and follow actions.
+* **Session Clips and Notes:**
+    * Create MIDI clips in Session clip slots (`create_clip`), add notes (`add_notes_to_clip`), rename clips (`set_clip_name`), and fire or stop clips (`fire_clip`, `stop_clip`).
+    * Copy a Session clip into the Arrangement (`duplicate_clip_to_arrangement`).
 
-* **Arrangement View:** `control_arrangement_view` actions `zoom_in` and `zoom_out` narrow and widen the visible timeline without resizing tracks or hiding take lanes. Live's API cannot scroll the visible Arrangement window: `scroll_left` and `scroll_right` move only the insertion point earlier and later in time.
+* **Arrangement View, Transport & Locators:**
+    * Jump playback (`set_song_time`), set or toggle the Arrangement loop (`set_arrangement_loop`), and list, jump to, create, or delete cue points/locators (`get_cue_points`, `jump_to_cue_point`, `create_cue_point`, `delete_cue_point`).
+    * `control_arrangement_view` actions `zoom_in` and `zoom_out` narrow and widen the visible timeline without resizing tracks or hiding take lanes; `follow_on`/`follow_off` toggle Follow, and `collapse_track`/`expand_track` fold or unfold a track. Live's API cannot scroll the visible Arrangement window: `scroll_left` and `scroll_right` move only the insertion point earlier and later in time.
+
 * **Arrangement Clip Editing:**
+    * Create MIDI or audio clips directly in the Arrangement (`create_arrangement_midi_clip`, `create_arrangement_audio_clip`), delete clips (`delete_arrangement_clip`), and change clip properties such as name, mute, color, looping, loop start/end, gain, pitch, warping, and warp mode (`set_arrangement_clip_property`).
     * Copy part of an arrangement audio clip, given in seconds of its audio file, to a new bar on the same track with `copy_arrangement_clip_region`. The copy plays the original file, with no new audio file rendered.
     * Move an arrangement clip to a new bar on its track with `move_arrangement_clip`.
-    * List a track's take lanes and each lane's clips (start, end, name, start and end markers, warping, and audio file) with `list_take_lanes`; insert an empty take lane with `insert_take_lane` and place a window of an existing audio file in it with `create_take_lane_audio_clip`; comp a time range of one take lane onto the main lane with `comp_take_lane_region`, which replaces the main-lane clips in that range and trims the ones across its edges; and delete one take-lane clip or one empty take lane with `delete_take_lane_clip` and `delete_take_lane`. Live's script API cannot delete either (and its clip deletion removes the main-lane clip when given a take-lane clip), so the delete tools drive Live's own UI and read the result back. See [Take lanes](#take-lanes-macos).
+    * List a track's take lanes and each lane's clips (start, end, name, start and end markers, warping, and audio file) with `list_take_lanes`; insert an empty take lane with `insert_take_lane` and place a window of an existing audio file in it with `create_take_lane_audio_clip`; comp a time range of one take lane onto the main lane with `comp_take_lane_region`, which replaces the main-lane clips in that range and trims the ones across its edges; and delete one take-lane clip or one empty take lane with `delete_take_lane_clip` and `delete_take_lane` (macOS UI). Live's script API cannot delete either (and its clip deletion removes the main-lane clip when given a take-lane clip), so the delete tools drive Live's own UI and read the result back. See [Take lanes](#take-lanes).
     * See [Copying and moving arrangement clips](#copying-and-moving-arrangement-clips).
     * Read the notes of an arrangement MIDI clip (`get_arrangement_clip_notes`), add notes (`add_notes_to_arrangement_clip`), and remove the notes in a range (`remove_arrangement_clip_notes`) without recreating the clip.
     * Split an arrangement clip at a beat (`split_arrangement_clip`), move its end (`set_arrangement_clip_end`), or set its start and end markers (`set_arrangement_clip_bounds`) without changing its loop state.
@@ -65,19 +66,19 @@ This project provides comprehensive, programmatic control over the Ableton Live 
     * Return playback from Session View clips to the Arrangement with `back_to_arrangement(track_indices=None)` (all tracks, or specific 1-based tracks on Live 12+), then read the state back. See [Arrangement clip notes, trimming and splitting](#arrangement-clip-notes-trimming-and-splitting).
 
 * **Device and Parameter Control:**
-    * Load instruments and effects from Ableton's browser by URI.
-    * Get a full list of parameters for any device on a track.
-    * Set and batch-set device parameters using normalized values (0.0 to 1.0).
+    * Load instruments, effects, and presets from Ableton's browser by URI (`load_instrument_or_effect`), load drum kits (`load_drum_kit`), load devices/presets/racks by folder path (`load_device_from_path`), and discover or load external VST/AU plug-ins by name (`list_external_plugins`, `load_external_plugin`).
+    * List parameters for any device on a track or nested inside racks (`get_device_parameters`, grouped by category or in full, with friendly parameter aliases), and inspect rack chains (`get_chain_info`) and Drum Rack pads (`get_drum_pad_info`).
+    * Set device parameters using normalized values 0.0–1.0 (`set_device_parameter`), enable/disable or delete devices (`enable_device`, `disable_device`, `delete_device`), and step through device presets (`navigate_device_preset`).
 
 * **Automation and Envelopes:**
-    * Add and clear automation points for any device parameter within a clip. [This feature isn't working perfectly yet.]
-    * Get information about existing clip envelopes.
+    * Create or clear clip automation envelopes on arrangement clips (`manage_clip_automation`: `create`, `clear`, `clear_all`).
+    * Write and read back arrangement (track) automation breakpoints—including song tempo—with `set_track_automation` and `get_track_automation`. Sampling values at given beats uses only the Remote Script; writing, clearing, and listing breakpoints use macOS UI scripting. See [Track automation](#track-automation-macos).
 
 * **Browser Integration:**
     * Navigate and list items from Ableton's browser, including categories, Places roots (`User Library`, `Current Project`, `Packs`), and folders added to Live's Places (`get_browser_tree`, `get_browser_items_at_path`).
     * Load any loadable browser item—instruments, effects, presets, racks, plug-ins, audio files (`.wav`, `.aif`, `.flac`, `.mp3`, etc.), MIDI files (`.mid`), and Live Clips (`.alc`)—by its listed URI across categories, `User Library`, `Current Project`, `Packs`, and `Places` (`load_instrument_or_effect`), or load devices directly by folder-name path (`load_device_from_path`).
     * List the tracks inside another Live Set (`.als`) and import a track with its devices and clips into the open Set (`list_set_tracks`, `load_set_track`).
-    * Import audio files directly into audio tracks or clip slots.
+    * Place audio files from disk into the Arrangement (`create_arrangement_audio_clip`) or into a take lane (`create_take_lane_audio_clip`), or load browser audio files into Session slots / Simpler via `load_instrument_or_effect`.
 
 * **Exporting Audio and Video (macOS):**
     * Render the Main output to WAV, AIFF, FLAC or MP3 with `export_audio`, choosing sample rate, bit depth, normalize, the rendered track (Main, one named track, or every track as its own file) and the range (whole Arrangement, loop brace, current selection, or a start and length you give in bars or beats).
@@ -117,19 +118,28 @@ This project provides comprehensive, programmatic control over the Ableton Live 
 
 ### 1. **Get the Code**
 ```bash
-git clone https://github.com/uisato/ableton-mcp-extended.git
+git clone https://github.com/l50/ableton-mcp-extended.git
 cd ableton-mcp-extended
 pip install -e .
+# or, with uv:
+# uv sync
 ```
 
 ### 2. **Install Ableton Script**
+Run the installer from the repository root (uses only the Python standard library and works on macOS and Windows):
+
+```bash
+python3 MCP_Server/install_remote_script.py
+```
+
+By default it copies `AbletonMCP_Remote_Script/__init__.py` into `~/Music/Ableton/User Library/Remote Scripts/AbletonMCP/` on macOS or `~/Documents/Ableton/User Library/Remote Scripts/AbletonMCP/` on Windows, backs up any existing copy, and removes `__pycache__`. Pass `--user-library PATH` if your User Library lives elsewhere (see [Updating the Remote Script](#updating-the-remote-script)).
+
+To install manually instead:
 1. Find your Ableton User Library Remote Scripts folder:
    - **Windows**: `C:\Users\[You]\Documents\Ableton\User Library\Remote Scripts\`
    - **Mac**: `~/Music/Ableton/User Library/Remote Scripts/`
 2. Create folder: `AbletonMCP`
 3. Copy `AbletonMCP_Remote_Script/__init__.py` into this folder
-
-On macOS, `python3 MCP_Server/install_remote_script.py` does steps 2 and 3 for you (see [Updating the Remote Script](#updating-the-remote-script)).
 
 ### 3. **Configure Ableton**
 1. Open Ableton Live
@@ -144,15 +154,17 @@ On macOS, `python3 MCP_Server/install_remote_script.py` does steps 2 and 3 for y
 {
   "mcpServers": {
     "AbletonMCP": {
-      "command": "python",
-      "args": ["C:/path/to/ableton-mcp-extended/MCP_Server/server.py"]
+      "command": "python3",
+      "args": ["/path/to/ableton-mcp-extended/MCP_Server/server.py"]
     }
   }
 }
 ```
 
+If you installed the package onto your `PATH`, you can also use `"command": "ableton-mcp-extended"` with no `args`.
+
 **For Cursor:**
-Add MCP server in Settings → MCP with the same path.
+Add MCP server in Settings → MCP with the same command and path.
 
 ### 5. **Start Creating!** 
 Open your AI assistant and try:
@@ -178,23 +190,29 @@ graph TB
 
 1. You issue a command in plain English to your AI assistant (e.g., "Create a new MIDI track and name it 'Bass'").
 2. The AI Assistant understands the intent and calls the appropriate tool from the MCP server.
-3. The MCP Server (started by `MCP_Server/server.py`; the tools live in `MCP_Server/tools/`) receives the tool call and constructs a specific JSON command.
-4. The Ableton Remote Script (__init__.py), running inside Live, receives the JSON command via a socket connection.
+3. The MCP Server (started by `MCP_Server/server.py` or the `ableton-mcp-extended` entry point; tools live in `MCP_Server/tools/`) receives the tool call and constructs a specific JSON command.
+4. The Ableton Remote Script (`AbletonMCP_Remote_Script/__init__.py`), running inside Live, receives the JSON command over TCP (`localhost:9877`).
 5. The Remote Script executes the command using the official Ableton Live API, making the change in your session instantly.
+
+**Crash-resilient stdio supervisor:** By default `MCP_Server/server.py` runs as a lightweight supervisor (`MCP_Server/supervisor.py`) that launches `server.py --worker` as a child process and forwards JSON-RPC over stdio. If the worker exits unexpectedly, the supervisor answers in-flight requests with an error, respawns the worker, and replays the MCP `initialize` handshake so hosts like Claude Desktop stay connected. Both processes log to `logs/ableton-mcp.log` inside the repository (override with `ABLETON_MCP_LOG=/path/to/file.log`). Pass `--worker` or set `ABLETON_MCP_NO_SUPERVISOR=1` to run the server in-process without the supervisor.
 
 ---
 
 ## Updating the Remote Script
 
-The Remote Script in Live is a copy, so it falls behind whenever you pull a newer server. When the server connects to Live it asks the script which commands it handles (`get_capabilities`) and logs one warning naming the tools that will not work, with the command to run. Each of those tools then fails with the same message, after asking the script again (so a tool works as soon as Live restarts with the updated script) and before it sends the command the script lacks:
+The Remote Script in Live is a copy of `AbletonMCP_Remote_Script/__init__.py`, so it falls behind whenever you pull a newer server—and this fork's newer tools (recording safety, arrangement editing, device paths, take lanes, track automation, meters and CPU load, select/duplicate/freeze track, Places and Set track import, warp markers, `back_to_arrangement`, and `get_capabilities` itself) require this repository's Remote Script rather than the upstream copy.
+
+When the server connects to Live it asks the script which commands it handles (`get_capabilities`) and logs one warning naming the tools that will not work, with the command to run. Tools registered with `@ableton_tool`, along with `freeze_tracks` and `unfreeze_tracks`, refuse up front with the same message after asking the script again (so a tool works as soon as Live restarts with the updated script) and before sending the command the script lacks:
 
 ```
 select_track needs a newer AbletonMCP Remote Script: the copy Live loaded lacks select_track. Run `python3 /path/to/ableton-mcp-extended/MCP_Server/install_remote_script.py` and restart Live.
 ```
 
+The other macOS UI tools are also listed in the connect warning and `get_server_info`; if one sends a command the loaded script lacks, the connection raises the same stale-script error (and `delete_take_lane_clip` / `delete_take_lane` keep their older-script refusal for same-named lanes and unnamed clips).
+
 A script from before `get_capabilities` cannot list its commands. The server then sends a few read-only commands, which change nothing in Live, to work out which earlier version of the script it is, and names the tools that version lacks. `get_server_info` returns both sides: the path and SHA-256 of the script Live loaded (scripts with `get_capabilities` report them), whether it matches this checkout's copy, the tools that will not work, and the update command.
 
-To update, run this from the checkout and restart Live:
+To update, run this from the checkout and restart Live (standard library only, works on macOS and Windows):
 
 ```bash
 python3 MCP_Server/install_remote_script.py
@@ -202,7 +220,108 @@ python3 MCP_Server/install_remote_script.py
 
 It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scripts/AbletonMCP/`, keeps the old copy next to it as `__init__.py.bak-YYYYMMDD-HHMMSS`, deletes that folder's `__pycache__`, and prints the line counts, the commands added and removed, and where the backup went. Options:
 
-- `--user-library PATH`: the User Library to install into (default `~/Music/Ableton/User Library`; `~/Documents/Ableton/User Library` on Windows).
+- `--user-library PATH`: the User Library to install into (default `~/Music/Ableton/User Library` on macOS; `~/Documents/Ableton/User Library` on Windows).
+
+---
+
+## Tool Reference
+
+All 100 registered MCP tools are listed below by area.
+
+**Indexing convention:** Track numbers, Session clip slots, Arrangement clip indices, devices, rack chains, parameters, take lanes, take-lane clips, and bars are **1-based** across the MCP tools, while beats are **0-based** (bar 1 = beat 0). Two tools are exceptions in the current implementation: `capture_device_window` takes **0-based** `track_index` and `device_index`, and `create_midi_track`'s `index` is **0-based** (`-1` appends at the end).
+
+### Session, Transport & Server
+- `get_session_info`: Return tempo, time signature, track/return counts, and master mixer state.
+- `set_tempo`: Set the session tempo in BPM.
+- `start_playback` / `stop_playback`: Start or stop Live's transport.
+- `set_ableton_view`: Switch Live's view (`Arranger`, `Session`, `Detail`, `Detail/Clip`, `Detail/DeviceChain`, `Browser`).
+- `get_server_info`: Compare the loaded Remote Script against this server (path, SHA-256, `stale`, unsupported tools, and update command).
+
+### Tracks & Mixer
+- `list_tracks`: Compactly list all session tracks (and optionally returns and master) with routing, mute/solo/arm, fold/visibility, device count, and arrangement clip count.
+- `get_track_info`: Detailed track info including mixer state, devices, clip slots (`include_clip_slots`), routing, monitoring, group/fold state, freeze status, take-lane count, and `overridden_by_session`.
+- `create_midi_track`: Insert a new MIDI track (`index` is 0-based; `-1` appends at the end).
+- `set_track_name`: Rename a track.
+- `duplicate_track`: Duplicate a session track immediately after the source, with optional rename, `clear_clips`, and `clear_take_lanes` (macOS UI when clearing take lanes).
+- `select_track`: Set Live's selected track directly and read the selection back.
+- `get_track_volume`: Read a track's fader volume (normalized 0.0–1.0 and dB) and panning.
+- `set_track_volume` / `set_track_panning`: Set a track's volume (0.85 = 0 dB, 1.0 = +6 dB) or panning (-1.0 to 1.0), with `allow_linked` multi-selection protection.
+- `get_track_deletion_status`: Report whether session tracks can be deleted (Ableton requires at least one session track).
+- `delete_track`: Delete a session track by 1-based `track_index` or `track_name`.
+
+### Recording Safety & Routing
+- `get_recording_status`: Report transport recording flags, all armed tracks with input/monitoring, and safety warnings before recording.
+- `get_track_routing_options`: List a track's current input/output routing and available type/channel names.
+- `set_track_mute` / `set_track_solo` / `set_track_arm`: Set mute, solo (with optional `exclusive`), or arm (with optional `exclusive`) by track index, name, or return letter, with `expect_name` and `allow_linked` guards.
+- `set_track_input` / `set_track_monitoring`: Set a track's input type/channel or monitoring (`in`, `auto`, `off`) by name, with `expect_name` and `allow_linked` guards.
+- `set_tracks_state`: Apply mute/solo/arm/input/monitoring changes across multiple tracks in one validated batch, with `dry_run` and `allow_linked`.
+
+### Output Meters & CPU Load
+- `get_output_meters`: Sample peak and average output levels (raw 0.0–1.0 and dBFS) over 1–5000 ms for selected or all session tracks, returns, and Main.
+- `get_cpu_load`: Return Live's `average_process_usage` and `peak_process_usage`.
+
+### Session Clips
+- `create_clip`: Create an empty MIDI clip in a Session clip slot with a given length in beats.
+- `add_notes_to_clip`: Add MIDI notes (`pitch`, `start_time`, `duration`, `velocity`, `mute`) to a Session clip.
+- `set_clip_name`: Rename a Session clip.
+- `fire_clip` / `stop_clip`: Launch or stop a Session clip.
+
+### Arrangement View, Transport, Loop & Cue Points
+- `get_arrangement_info`: List transport state, Arrangement loop, clips (bars, beats, loop, markers, audio source), and `[OVERRIDDEN BY SESSION]` flags for one or all tracks.
+- `back_to_arrangement`: Stop Session clips and return all tracks (or specific tracks on Live 12+) to Arrangement playback, reading state back.
+- `set_song_time`: Move the playhead to a 1-based `bar` or 0-based `beat`.
+- `set_arrangement_loop`: Enable/disable and position the Arrangement loop brace, reading back what Live applied.
+- `control_arrangement_view`: Horizontal `zoom_in`/`zoom_out`, `scroll_left`/`scroll_right` (moves the insertion point only; Live's API cannot scroll the visible window), `follow_on`/`follow_off`, and `collapse_track`/`expand_track`.
+- `get_cue_points` / `jump_to_cue_point`: List Arrangement locators or jump by `direction` (`next`/`prev`) or `name`.
+- `create_cue_point` / `delete_cue_point`: Place or delete a locator at `bar` + `beat` offset (or absolute `beat` when `bar=0`) and verify the result.
+
+### Arrangement Clips & Notes
+- `create_arrangement_midi_clip` / `create_arrangement_audio_clip`: Place an empty MIDI clip (with optional `name`) or an audio file from disk in the Arrangement.
+- `duplicate_clip_to_arrangement`: Copy a Session clip into the Arrangement at a bar or beat.
+- `delete_arrangement_clip`: Delete an arrangement clip by index or name.
+- `set_arrangement_clip_property`: Set clip properties (`name`, `muted`, `color`, `looping`, `loop_start`, `loop_end`, `gain`, `pitch_coarse`, `pitch_fine`, `warping`, `warp_mode`).
+- `copy_arrangement_clip_region` / `move_arrangement_clip`: Copy an audio file region (in seconds) or move an arrangement clip to a new bar/beat on the same track with verification.
+- `get_arrangement_clip_notes` / `add_notes_to_arrangement_clip` / `remove_arrangement_clip_notes`: Read, add, or remove notes in a range (optionally one pitch) of an arrangement MIDI clip.
+- `set_arrangement_clip_bounds` / `set_arrangement_clip_end` / `split_arrangement_clip`: Adjust start/end markers, trim/lengthen an arrangement clip's right edge, or split a clip at a beat without losing loop state.
+- `manage_clip_automation`: Create or clear automation envelopes (`create`, `clear`, `clear_all`) on an arrangement clip.
+
+### Warp Markers
+- `get_clip_warp_markers`: Read `{beat_time, sample_time}` warp markers of a warped arrangement audio clip.
+- `add_warp_marker` / `move_warp_marker` / `remove_warp_marker`: Add, move, or remove warp markers with read-back verification.
+
+### Take Lanes
+- `list_take_lanes`: List a track's take lanes and each lane's clips (Remote Script).
+- `insert_take_lane`: Insert an empty take lane on an audio or MIDI track (Remote Script).
+- `create_take_lane_audio_clip`: Place a marker window of an audio file into an existing take lane (Remote Script).
+- `comp_take_lane_region`: Copy a beat range of one take lane onto the main lane, replacing/trimming main-lane clips with rollback protection (Remote Script).
+- `delete_take_lane_clip` / `delete_take_lane`: Delete one take-lane clip or one empty take lane via Live's UI with identity verification (**macOS only**).
+
+### Devices, Racks & Presets
+- `get_device_parameters`: List a device's parameters grouped by category or in full (`category`, `show_all`), supporting nested `device_path` and friendly aliases.
+- `set_device_parameter`: Set a device parameter (by name, alias, or 1-based index) to a normalized 0.0–1.0 value, supporting `device_path`.
+- `enable_device` / `disable_device`: Activate or bypass a device on a track or inside nested racks (`device_path`).
+- `get_chain_info`: List a rack's chains or a chain's devices at any nesting depth (`device_path`).
+- `get_drum_pad_info`: List filled pads and their devices in a Drum Rack.
+- `delete_device`: Remove a device from a track by index or name.
+- `navigate_device_preset`: Step to the `next`, `previous`, or `current` preset on a device.
+
+### Browser, Plug-ins & Importing Set Tracks
+- `get_browser_tree` / `get_browser_items_at_path`: Browse Live's categories, `User Library`, `Current Project`, `Packs`, and user-added `Places/<folder>` folders.
+- `load_instrument_or_effect`: Load any browser item with a URI (instruments, effects, presets, racks, plug-ins, audio files, `.mid`, `.alc`) onto a track.
+- `load_drum_kit`: Load a Drum Rack URI and a kit from a browser path onto a track.
+- `list_external_plugins` / `load_external_plugin`: Search cached VST/AU plug-ins and load one onto a track by name.
+- `load_device_from_path`: Load a `.amxd`, `.adv`, or `.adg` file by folder-name path in User Library, Current Project, Packs, or Places.
+- `list_set_tracks` / `load_set_track`: List tracks inside another `.als` Live Set and import one track (with devices and clips) into the open Set (falls back to Live's Browser UI on **macOS** when Live's API exposes no `.als` children, as on Live 12.4).
+
+### UI State, Saving, Time Edits, Track Automation, Track Delay, Freeze, Capture & Export (macOS)
+- `get_ui_state` / `clear_selection`: Read Live's UI safety state (Key/MIDI Map mode, dialogs, focus, transport, time selection, armed and selected tracks) or clear an Arrangement time selection (**macOS only**).
+- `save_set` / `save_set_as`: Save the open Live Set in place or to a new `.als` path and verify the written file (**macOS only**).
+- `insert_time` / `delete_time` / `cut_time` / `paste_time` / `duplicate_time`: Run Live's all-track time edits (moving clips, locators, tempo, and track automation together) with range and clip/locator read-back (**macOS only**).
+- `get_track_automation` / `set_track_automation`: Read or write Arrangement track automation breakpoints (including song tempo) in display units. Sampling at `beats` uses only the Remote Script; listing breakpoints and writing/clearing require **macOS**.
+- `get_track_delay` / `set_track_delay`: Read or set a track's mixer Track Delay in milliseconds (-1000 to 1000 ms) with read-back (**macOS only**).
+- `freeze_tracks` / `unfreeze_tracks`: Freeze or unfreeze tracks sequentially via Live's Arrangement context menu with progress notifications (**macOS only**).
+- `capture_device_window`: Capture a VST/VST3/AU plug-in window (or a `while_playing` sequence) as PNG by window ID (**macOS only**; takes **0-based** `track_index` and `device_index`; also needs Screen Recording permission).
+- `export_audio` / `export_video`: Render audio (`wav`, `aiff`, `flac`, `mp3`) or video + audio via File > Export Audio/Video with typed range, rendered track selection, and `afinfo` verification (**macOS only**).
 
 ---
 
@@ -215,12 +334,13 @@ It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scr
 For real-time parameter control with ultra-low latency:
 
 ```bash
-# Install the hybrid server
-cp -r Ableton-MCP_hybrid-server/AbletonMCP_UDP/ ~/Remote\ Scripts/AbletonMCP_UDP/
+# Install the hybrid server (macOS User Library path; on Windows use
+# %USERPROFILE%\Documents\Ableton\User Library\Remote Scripts\AbletonMCP_UDP\)
+cp -r Ableton-MCP_hybrid-server/AbletonMCP_UDP/ ~/Music/Ableton/User\ Library/Remote\ Scripts/AbletonMCP_UDP/
 
 # Try the XY Mouse Controller example
 cd experimental_tools/xy_mouse_controller
-python mouse_parameter_controller_udp.py
+python3 mouse_parameter_controller_udp.py
 ```
 
 This demonstrates how to build:
@@ -265,7 +385,9 @@ Example mcp-config.json:
 
 ## UI state and safety (macOS)
 
-Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time selection are not in Live's Remote Script API, so `get_ui_state` reads them through macOS accessibility (the same Accessibility and Automation permissions as the export tools). Armed tracks and the selected track come from Live itself.
+Key Map and MIDI Map mode, dialogs, keyboard focus and the Arrangement time selection are not in Live's Remote Script API, so `get_ui_state` reads them through macOS accessibility. Armed tracks and the selected track come from Live itself.
+
+**macOS permissions for UI-driving tools:** Every macOS UI tool below requires the app running the MCP server (Claude Desktop, Cursor, Terminal, etc.) to have **Accessibility** (`System Settings > Privacy & Security > Accessibility`) and **Automation** permission to control **System Events** (`System Settings > Privacy & Security > Automation`). `capture_device_window` additionally requires **Screen & System Audio Recording** (`System Settings > Privacy & Security > Screen & System Audio Recording`). Restart the host app after granting permissions.
 
 `get_ui_state` reports and never refuses. Its `safe_to_drive` is false, with the reasons in `unsafe_reasons`, in Key Map or MIDI Map mode, with any dialog open (the Export dialog, the Save panel, "Save changes?", the crash-recovery prompt and Live's other prompts), while playing or recording, with Computer MIDI Keyboard on, or when something could not be read. A value accessibility cannot tell apart is `null`, never a guess: for example `time_selection.present` is `null` while a view other than the Arrangement has focus. After a crash Live shows a "Report a Crash" help panel in its Learn View; that is a view, not a dialog, so `get_ui_state` reports it as `crash_report_panel: true` without treating the UI as unsafe.
 
@@ -341,7 +463,7 @@ When multiple tracks are selected together in Live, changing a mixer control on 
 
 ---
 
-## Take lanes (macOS)
+## Take lanes
 
 `list_take_lanes(track_index)` lists a track's take lanes and their clips through the Remote Script and changes nothing. Each clip has its name, start and end (song beats), `start_marker` and `end_marker` (the part of its source it plays: beats, or seconds of the file for unwarped audio), `warping` and `file` (null for MIDI). After a loop recording every pass usually plays the same recorded file, pass *k* sitting at its own markers.
 
@@ -349,7 +471,7 @@ When multiple tracks are selected together in Live, changing a mixer control on 
 
 `comp_take_lane_region(track_index, lane_index, start_time, end_time, shift_beats=0)` does what Live's comping does: it copies what take lane `lane_index` plays from `start_time` to `end_time` (song beats) onto the main lane, `shift_beats` later (0 keeps the take where it was recorded). The take lane is left as it was. Each take-lane clip the range touches is copied as a new clip made from the take's own audio file (or with its notes, for MIDI), given the take's warping, warp mode, gain and pitch, and narrowed to its part of the range: loop range first, then markers, because a clip made from a recorded file opens on the recording's last pass. The copy must come out with the take's warp markers. `Track.duplicate_clip_to_arrangement` is not used, because given a take-lane clip, Live 12.4 copies the main-lane clips in that clip's span instead. On the main lane, clips inside the range are replaced, clips across its edges are trimmed to the parts outside it, and where the lane has no clip inside the range the main lane is left empty. It works through the Remote Script, with no UI scripting, and Live may be playing. The copies, and backups of the main-lane clips the range touches, are built and checked past the end of the track before the main lane changes; the result is then read back (the copies, the trimmed parts, every other main-lane clip, and every take lane), and if anything is wrong the backups are put back. An index out of range, an empty or inverted range, a range in which the lane has no clip, a destination outside the song, a looped take-lane clip whose loop repeats (a looped clip whose loop covers it once is comped as an unlooped one), and a comp while Live is recording in the Arrangement are refused before anything changes. The reply lists the new main-lane clips (`clips`, plus `clip` when there is one) with the take-lane clip each came from, the main-lane clips it `replaced`, and those it `trimmed`, with the beats each kept.
 
-`delete_take_lane_clip(track, lane, clip)` and `delete_take_lane(track, lane)` delete one clip of a take lane, or one empty lane (a lane that still has clips is refused). `track_index` is a 1-based track number (`track` may also be a track name); `lane_index`, `lane` and `clip` are the 1-based numbers `list_take_lanes` shows, and they shift after a delete, so list again before the next one.
+`delete_take_lane_clip(track, lane, clip)` and `delete_take_lane(track, lane)` (**macOS only**) delete one clip of a take lane, or one empty lane (a lane that still has clips is refused). `track_index` is a 1-based track number (`track` may also be a track name); `lane_index`, `lane` and `clip` are the 1-based numbers `list_take_lanes` shows, and they shift after a delete, so list again before the next one.
 
 Live's script API has no way to delete a take lane, and `Track.delete_clip` given a take-lane clip removes a clip of the *main* lane and leaves the take-lane clip in place, so these tools never call it. They select the item in Live's own UI through macOS accessibility and send Live's own Delete command, with the same guard as the other UI tools (Key Map or MIDI Map mode, a dialog, playing or recording all refuse). What makes them safe:
 
@@ -359,7 +481,7 @@ Live's script API has no way to delete a take lane, and `Track.delete_clip` give
   - A clip is also proven by object identity. After the click, `get_detail_clip_identity` (read-only) says which track, take lane and clip `Song.View.detail_clip` is, by identity against each lane's clips. The delete is sent only when that is the requested clip, and again immediately before it is sent. If the first row tried holds another lane's copy, the identity says so and the next row with that name is tried; a wrong row costs a click and never a delete.
   - A lane has nothing to read, so an empty lane that shares its name is given a unique temporary name (`mcp-delete-` and eight hex digits) for the moment of its deletion: set through `set_take_lane_name`, which can change a take lane's name and nothing else, and only on a lane that still has the name it is expected to have. The listing must then show that name on that lane only and exactly one lane header must carry it before the lane is selected, proven by that name in the selection's title, and deleted. If the lane is not deleted for any reason (a refused selection, a failing step, a deletion that Live undid or did not make) its original name is put back and read back, and the reply says so in `temp_name`. No other lane or clip is ever renamed.
   - Undo after a successful lane delete (measured on Live 12.4.16): Edit > Undo offers "Undo Delete Take Lane(s)". One step brings the lane back under its temporary name (`mcp-delete-...`), and a second step ("Undo Custom Action", the rename) puts the lane's own name back. Only after those two steps is the Set as it was before the call; a third step undoes something earlier.
-  - With the older Remote Script in Live the tools do what they did before and refuse these two cases, touching nothing, with a message saying that a newer Remote Script is needed: copy `AbletonMCP_Remote_Script/__init__.py` into Live's `MIDI Remote Scripts/AbletonMCP` folder and restart Live. Or rename the lanes and name the clips by hand.
+  - With an older Remote Script in Live the tools refuse these two cases, touching nothing, with a message saying that a newer Remote Script is needed: run `python3 MCP_Server/install_remote_script.py` and restart Live (see [Updating the Remote Script](#updating-the-remote-script)), or rename the lanes and name the clips by hand.
 - Before and after, every track's main lane is read in full (each clip's fields and, for a MIDI clip, its notes) together with every take lane. Every main lane must be equal, every other take lane unchanged, and the target track's take lanes must differ by exactly the one item. If anything else changed, Live's own Undo is pressed (only when its menu item names a delete), the Set is read again, and the call fails saying what happened.
 - What the call changed to get there (the take-lane view of the track, the Device View, the scroll position, the selection, keyboard focus) is put back and read back. The reply says so in `view`, `item_selection`, `focus` and `clean`, and `ok` is true only when every read-back agrees. It reports what Live shows afterwards in `take_lanes_after`.
 
@@ -387,7 +509,7 @@ Each track entry returns `peak` and `average` with Live's raw 0.0–1.0 values (
 
 ## Plug-in window capture (macOS)
 
-Several plug-ins show useful state only in their own window (a guitar plug-in's neck display, a drum library's mapping page). Live's API cannot open a plug-in window, so `capture_device_window(track_index, device_index, output_path=None, leave_open=None, while_playing=None, overwrite=False)` does it through macOS accessibility and returns the path of a PNG. Indices are 0-based, as in `get_track_info`. The device must be a VST, VST3 or AU plug-in.
+Several plug-ins show useful state only in their own window (a guitar plug-in's neck display, a drum library's mapping page). Live's API cannot open a plug-in window, so `capture_device_window(track_index, device_index, output_path=None, leave_open=None, while_playing=None, overwrite=False)` does it through macOS accessibility and returns the path of a PNG. Unlike most other tools (which use 1-based indices), `capture_device_window` takes **0-based** `track_index` and `device_index` (matching the 0-based `index` fields inside `get_track_info`'s JSON output). The device must be a VST, VST3 or AU plug-in.
 
 - It selects the device's track, presses the device's window button, finds the new window in the window list and captures that one window by its window id (`screencapture -l <id>`): never the screen, never a region. The file is checked to be a real PNG of a plausible size before it is returned, and the reply gives the window's title and size.
 - The window is never chosen because it is frontmost or by its position. It must belong to Live and be tied to the device: it is the one new window that appeared when the device's button was pressed, or an already-open window whose title names the device and its track. When look-alike titles make that ambiguous (the same plug-in on two tracks), the device's own button closes and reopens its window to see which one goes away. Anything that cannot be told apart fails with no file written.
@@ -566,13 +688,13 @@ This project includes several specialized components:
 
 ### Running the tests
 
-The unit tests stub out Ableton Live, so they run without it:
+The unit tests stub out Ableton Live and include a session-wide guard that blocks real `osascript`, JXA, and `screencapture` calls, so they run safely without Live:
 
 ```bash
-uv run --extra test python -m pytest --cov
+uv run --extra test python -m pytest -q --cov
 ```
 
-`--cov` measures `MCP_Server` and `AbletonMCP_Remote_Script` and fails the run if total coverage drops below the `fail_under` value in `pyproject.toml`. Tests marked `integration` need a running Live instance and are skipped by default.
+`--cov` measures `MCP_Server` and `AbletonMCP_Remote_Script` and fails the run if total coverage drops below the `fail_under` value (95%) in `pyproject.toml`. Tests marked `integration` (`tests/integration/`) need a running Live instance and are skipped by default (`addopts = "-m 'not integration'"`).
 
 ### Linting
 
@@ -587,11 +709,11 @@ uv run --extra dev ruff format --check
 
 ## Community & Support
 
-- **GitHub Issues**: Bug reports and feature requests
-- **Discussions**: Share your creations and get help
+- **GitHub Issues (this fork):** [l50/ableton-mcp-extended issues](https://github.com/l50/ableton-mcp-extended/issues)
+- **Upstream project:** [uisato/ableton-mcp-extended](https://github.com/uisato/ableton-mcp-extended)
 
-### **Share Your Creations**
-Tag me with your AI-generated experiments! I love seeing what the community creates:
+### **Share Your Creations (Upstream Author)**
+Tag the upstream author with your AI-generated experiments:
 
 [YouTube](https://www.youtube.com/@uisato_) |
 [Instagram](https://www.instagram.com/uisato_) |
@@ -602,9 +724,8 @@ Tag me with your AI-generated experiments! I love seeing what the community crea
 
 ## What's Next
 
-- **Fixing Automation Point Placement Bugs**
-- ~**VST Plugin Support** - Control third-party plugins [Though it can be achieved throught the "Configure" parameter function]~ → Done!
-- **Arrangement View** - Full timeline control
+- ~**VST Plugin Support** - Discover, load, and control third-party plugins~ → Done!
+- ~**Arrangement View** - Timeline control, clip editing, time edits, warp markers, take lanes, and track automation~ → Done!
 - **Hardware Integration** - Bridge MIDI controllers through AI
 - **Advanced AI** - Smarter and better music understanding and generation
 
@@ -613,6 +734,8 @@ Tag me with your AI-generated experiments! I love seeing what the community crea
 ## License & Credits
 
 This project is licensed under the MIT License - see [LICENSE](LICENSE) for details.
+
+**Forked from:** [uisato/ableton-mcp-extended](https://github.com/uisato/ableton-mcp-extended)
 
 **Built with:**
 - [Model Context Protocol](https://github.com/modelcontextprotocol) - AI integration framework

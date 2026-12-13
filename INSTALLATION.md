@@ -1,7 +1,7 @@
 # Installation Guide
 **Get Ableton MCP Extended running in under 10 minutes**
 
-> **Want to see what's possible first?** Check out our [capabilities demonstration video](#-capabilities-demonstration) to see Ableton MCP Extended in action before installing!
+> **Want to see what's possible first?** Check out our [capabilities demonstration video](#capabilities-demonstration) to see Ableton MCP Extended in action before installing!
 
 ---
 
@@ -28,12 +28,12 @@ First, clone the repository and install the required Python package.
 
 1.  **Clone the Repository:**
     ```bash
-    git clone https://github.com/uisato/ableton-mcp-extended.git
+    git clone https://github.com/l50/ableton-mcp-extended.git
     cd ableton-mcp-extended
     ```
 
 2.  **Install the Package:**
-    This command installs the project in "editable" mode, which is recommended.
+    This command installs the project in editable mode (or run `uv sync` if you use `uv`).
     ```bash
     pip install -e .
     ```
@@ -41,7 +41,7 @@ First, clone the repository and install the required Python package.
 3.  **Verify Installation:**
     Run the following command. A success message indicates the Python component is correctly installed.
     ```bash
-    python -c "from mcp.server.fastmcp import FastMCP; print('✅ Python package installed successfully!')"
+    python3 -c "from mcp.server.fastmcp import FastMCP; print('✅ Python package installed successfully!')"
     ```
 
 ---
@@ -65,16 +65,25 @@ C:\Users\[YourUsername]\Documents\Ableton\User Library\Remote Scripts\
 
 #### 🍎 macOS
 ```
-~/Library/Preferences/Ableton/Live [Version]/User Remote Scripts/
+~/Music/Ableton/User Library/Remote Scripts/
 ```
 **Quick way to find it:**
 1. Open **Finder**
 2. Press **Cmd + Shift + G**
-3. Paste: `~/Library/Preferences/Ableton/`
-4. Navigate to your Live version folder, then `User Remote Scripts`
+3. Paste: `~/Music/Ableton/User Library/Remote Scripts`
+4. Press **Enter**
 
 ### Install the Main Remote Script
 
+The fastest way (on both macOS and Windows, using only the Python standard library) is to run the installer from the repository root:
+
+```bash
+python3 MCP_Server/install_remote_script.py
+```
+
+It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scripts/AbletonMCP/`, backs up any existing copy as `__init__.py.bak-YYYYMMDD-HHMMSS`, and clears `__pycache__`. Pass `--user-library PATH` if your User Library is not at the default location (`~/Music/Ableton/User Library` on macOS, `~/Documents/Ableton/User Library` on Windows).
+
+To install manually instead:
 1. **Create folder:** In your Remote Scripts directory, create a new folder called `AbletonMCP`
 2. **Copy file:** Copy `AbletonMCP_Remote_Script/__init__.py` into the `AbletonMCP` folder
 
@@ -86,13 +95,15 @@ Remote Scripts/
 └── (other scripts...)
 ```
 
-Same would apply if you want to install the UDP version of Ableton MCP server. Create another folder (I called it "AbletonMCP_UDP") and place its corresponding '__init__.py' inside. Both servers can co-exist.
+Same manual steps apply if you want to install the experimental UDP version of Ableton MCP server: create `AbletonMCP_UDP` and place `Ableton-MCP_hybrid-server/AbletonMCP_UDP/__init__.py` inside.
 
 > 💡 **Tip:** Double-check this folder structure - it's the most common source of installation issues.
 
 ### Updating the Remote Script
 
-The server warns at connect when the Remote Script in Live is older than it needs. Run `python3 MCP_Server/install_remote_script.py` from the checkout and restart Live; [Updating the Remote Script](README.md#updating-the-remote-script) in the README describes the warning, the installer and its options.
+The server checks the loaded Remote Script at connect (`get_capabilities`) and warns when the copy in Live is older than this server needs—including if you previously installed the upstream `uisato/ableton-mcp-extended` script. You can also inspect both sides anytime with the `get_server_info` tool.
+
+Run `python3 MCP_Server/install_remote_script.py` from the checkout and restart Live; [Updating the Remote Script](README.md#updating-the-remote-script) in the README describes the warning, the installer and its options.
 
 To update by hand, copy the new `__init__.py` over the old one, then:
 
@@ -133,16 +144,18 @@ Choose your preferred AI assistant:
 {
   "mcpServers": {
     "AbletonMCP": {
-      "command": "python",
+      "command": "python3",
       "args": [
-        "C:\\path\\to\\ableton-mcp-extended\\MCP_Server\\server.py"
+        "/path/to/ableton-mcp-extended/MCP_Server/server.py"
       ]
     }
   }
 }
 ```
 
-5. **Update the path:** Replace `C:\\path\\to\\ableton-mcp-extended` with your actual installation path
+On Windows, use `"command": "python"` and double backslashes in the path (for example `"C:\\path\\to\\ableton-mcp-extended\\MCP_Server\\server.py"`). If the installed `ableton-mcp-extended` console script is on your `PATH`, you can also use `"command": "ableton-mcp-extended"` with no `args`.
+
+5. **Update the path:** Replace `/path/to/ableton-mcp-extended` with your actual installation path
 6. **Save** and **restart Claude Desktop**
 
 #### 🔍 Finding Your Installation Path
@@ -169,9 +182,9 @@ echo $PWD/MCP_Server/server.py
 {
   "mcpServers": {
     "AbletonMCP": {
-      "command": "python",
+      "command": "python3",
       "args": [
-        "C:/path/to/ableton-mcp-extended/MCP_Server/server.py"
+        "/path/to/ableton-mcp-extended/MCP_Server/server.py"
       ]
     }
   }
@@ -251,12 +264,12 @@ Add AI voice generation to your workflow:
    {
      "mcpServers": {
        "AbletonMCP": {
-         "command": "python",
-         "args": ["C:/path/to/MCP_Server/server.py"]
+         "command": "python3",
+         "args": ["/path/to/ableton-mcp-extended/MCP_Server/server.py"]
        },
        "ElevenLabs": {
-         "command": "python",
-         "args": ["C:/path/to/elevenlabs_mcp/server.py"],
+         "command": "python3",
+         "args": ["/path/to/ableton-mcp-extended/elevenlabs_mcp/server.py"],
          "env": {
            "ELEVENLABS_API_KEY": "your-api-key-here"
          }
@@ -333,42 +346,47 @@ Add AI voice generation to your workflow:
 </details>
 
 <details>
-<summary><strong>🍎 export_audio / export_video say "macOS blocked UI scripting"</strong></summary>
+<summary><strong>🍎 macOS UI tools say "macOS blocked UI scripting" or fail to capture</strong></summary>
 
-The macOS UI tools (see [UI state and safety](README.md#ui-state-and-safety-macos)) drive Live through macOS UI scripting, which needs permissions the Remote Script tools don't.
+The macOS UI-driving tools (`export_audio`, `export_video`, `get_ui_state`, `clear_selection`, `save_set`, `save_set_as`, `insert_time`, `delete_time`, `cut_time`, `paste_time`, `duplicate_time`, `set_track_automation`, `get_track_automation` when listing breakpoints, `get_track_delay`, `set_track_delay`, `delete_take_lane_clip`, `delete_take_lane`, `freeze_tracks`, `unfreeze_tracks`, `capture_device_window`, `list_set_tracks` / `load_set_track` UI fallback, and `duplicate_track` with `clear_take_lanes`—see [UI state and safety](README.md#ui-state-and-safety-macos)) drive Live through macOS UI scripting, which needs permissions the Remote Script tools don't.
 
 **Solutions:**
 1. System Settings > Privacy & Security > **Accessibility**: turn on the app that runs the MCP server (Claude, Terminal, Cursor, ...)
 2. System Settings > Privacy & Security > **Automation**: allow that app to control **System Events**
 3. For `capture_device_window`, also turn on **Screen & System Audio Recording** (Screen Recording) for the same app
 4. Restart the app after changing these settings
-5. Close any dialog open in Live, and keep your hands off the mouse and keyboard while an export runs
+5. Close any dialog open in Live, stop playback/recording, turn off Key Map / MIDI Map / Computer MIDI Keyboard, and keep your hands off the mouse and keyboard while a UI tool runs
 </details>
 
 ### 🔧 Advanced Troubleshooting
 
-**Enable Debug Mode:**
-1. Set environment variable: `ABLETON_MCP_DEBUG=1`
-2. Restart your AI assistant
-3. Check console output for detailed logs
+**Server Logs & Stdio Supervisor:**
+By default `MCP_Server/server.py` runs a crash-resilient stdio supervisor (`MCP_Server/supervisor.py`) that spawns `server.py --worker`, respawns it if it exits unexpectedly, and replays the MCP `initialize` handshake.
+
+1. Inspect the rotating log file at `logs/ableton-mcp.log` inside the repository (override its path with `ABLETON_MCP_LOG=/path/to/file.log`).
+2. To run the server directly in-process without the supervisor, set `ABLETON_MCP_NO_SUPERVISOR=1` or pass `--worker` (`python3 MCP_Server/server.py --worker`).
+3. Call the `get_server_info` tool from your AI assistant to verify the loaded Remote Script matches your checkout.
 
 **Test Components Individually:**
 ```bash
 # Test Python installation
-python --version
+python3 --version
 
-# Test MCP server directly
-python MCP_Server/server.py
+# Test MCP server worker directly (waits on stdio; Ctrl+C to exit)
+python3 MCP_Server/server.py --worker
 
 # Test Ableton connection (with Ableton running)
-python -c "import socket; s = socket.socket(); s.connect(('localhost', 9877)); print('✅ Connected')"
+python3 -c "import socket; s = socket.socket(); s.connect(('localhost', 9877)); print('✅ Connected')"
+
+# Run the offline unit test suite
+uv run --extra test python -m pytest -q --cov
 ```
 
 ---
 
 ## Capabilities Demonstration
 
-📹 **See Ableton MCP Extended in action:** [Link to your capabilities demonstration]
+📹 **See Ableton MCP Extended in action:** https://www.youtube.com/watch?v=7ZKPIrJuuKk
 
 ---
 
@@ -377,15 +395,16 @@ python -c "import socket; s = socket.socket(); s.connect(('localhost', 9877)); p
 **You're now ready to co-create with your AI assistant!**
 
 ### 🚀 Next Steps:
-1. **[Watch the Demo Video](#-capabilities-demonstration)** - See the amazing possibilities
-2. **[Join the Community](https://patreon.com/uisato)** - Share your creations
+1. **[Watch the Demo Video](#capabilities-demonstration)** - See the amazing possibilities
+2. **[Browse the Tool Reference](README.md#tool-reference)** - See all 100 available MCP tools
+3. **[Join the Upstream Community](https://patreon.com/uisato)** - Share your creations
 
 ---
 
 ## 💬 Need Help?
 
-- **🐛 Found a bug?** [Open an issue](https://github.com/uisato/ableton-mcp-extended/issues)
-- **❓ Have questions?** [Join discussions](https://github.com/uisato/ableton-mcp-extended/discussions)
+- **🐛 Found a bug in this fork?** [Open an issue](https://github.com/l50/ableton-mcp-extended/issues)
+- **❓ Upstream project & discussions:** [uisato/ableton-mcp-extended](https://github.com/uisato/ableton-mcp-extended/discussions)
 
 ---
 
