@@ -42,8 +42,8 @@ def capture_device_window(
     be a real PNG of a plausible size before it is returned.
 
     Parameters:
-    - track_index: 0-based index of the track (as in get_track_info).
-    - device_index: 0-based index of the device on that track. Must be a plug-in;
+    - track_index: Track number (1-based).
+    - device_index: Device number on that track (1-based). Must be a plug-in;
       Live's own devices and Max devices have no plug-in window.
     - output_path: Where to write the PNG (must end in .png, in an existing folder).
       Default: a new temporary folder of the tool's own. An existing file is never

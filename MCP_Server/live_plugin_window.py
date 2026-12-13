@@ -52,6 +52,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from MCP_Server import live_ui_state
+from MCP_Server.conversions import to_zero_based
 from MCP_Server.live_export import LIVE_BUNDLE_ID
 
 TOOL = "capture_device_window"
@@ -146,9 +147,9 @@ def validate_png(path: str) -> tuple[int, int]:
 
 
 def _index(value: Any, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a whole number >= 0 (got {value!r})")
-    return value
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be a 1-based integer (got {value!r})")
+    return to_zero_based(value, name)
 
 
 def _number(value: Any, name: str) -> float:
@@ -336,22 +337,22 @@ class _Run:
         devices = info.get("devices") or []
         if self.device_index >= len(devices):
             raise PluginWindowError(
-                f"track {self.track_index} ('{self.track_name}') has no device {self.device_index} "
-                f"(it has {len(devices)})"
+                f"track {self.track_index + 1} ('{self.track_name}') has no device "
+                f"{self.device_index + 1} (it has {len(devices)})"
             )
         device = devices[self.device_index]
         class_name = str(device.get("class_name") or "")
         self.device = {
-            "track_index": self.track_index,
+            "track_index": self.track_index + 1,
             "track": self.track_name,
-            "device_index": self.device_index,
+            "device_index": self.device_index + 1,
             "name": str(device.get("name") or ""),
             "class_name": class_name,
             "format": PLUGIN_FORMATS.get(class_name),
         }
         if class_name not in PLUGIN_FORMATS:
             raise PluginWindowError(
-                f"device {self.device_index} on track '{self.track_name}' "
+                f"device {self.device_index + 1} on track '{self.track_name}' "
                 f"('{self.device['name']}', {class_name or 'unknown class'}) is not a plug-in: "
                 "only VST, VST3 and AU plug-ins have a plug-in window"
             )
@@ -397,7 +398,7 @@ class _Run:
     def _track_label(self, index: int | None) -> str:
         if index is None:
             return "(unknown)"
-        return self.track_names[index] if index < len(self.track_names) else f"track {index}"
+        return self.track_names[index] if index < len(self.track_names) else f"track {index + 1}"
 
     def _selected_index(self) -> int:
         """The 0-based index of the one selected track, from the Arrangement Editor's title."""
@@ -438,7 +439,7 @@ class _Run:
         now = self._await_selected(self.track_index)
         if now != self.track_index:
             raise PluginWindowError(
-                f"could not select track {self.track_index} '{self.track_name}' "
+                f"could not select track {self.track_index + 1} '{self.track_name}' "
                 f"(Live shows '{self._track_label(now)}' selected)"
             )
         self._step("select track", track=self.track_name)
@@ -961,8 +962,8 @@ def capture_device_window(
     reply["requested"] = reply.get("requested") or {}
     reply["requested"].update(
         {
-            "track_index": track,
-            "device_index": device,
+            "track_index": track + 1,
+            "device_index": device + 1,
             "output_path": path,
             "leave_open": leave_open,
         }

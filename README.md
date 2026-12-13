@@ -226,7 +226,7 @@ It copies `AbletonMCP_Remote_Script/__init__.py` into `<User Library>/Remote Scr
 
 All 100 registered MCP tools are listed below by area.
 
-**Indexing convention:** Track numbers, Session clip slots, Arrangement clip indices, devices, rack chains, parameters, take lanes, take-lane clips, and bars are **1-based** across the MCP tools, while beats are **0-based** (bar 1 = beat 0). Two tools are exceptions in the current implementation: `capture_device_window` takes **0-based** `track_index` and `device_index`, and `create_midi_track`'s `index` is **0-based** (`-1` appends at the end).
+**Indexing convention:** Track numbers, Session clip slots, Arrangement clip indices, devices, rack chains, parameters, take lanes, take-lane clips, and bars are **1-based** across the MCP tools, while beats are **0-based** (bar 1 = beat 0).
 
 ### Session, Transport & Server
 - `get_session_info`: Return tempo, time signature, track/return counts, and master mixer state.
@@ -238,7 +238,7 @@ All 100 registered MCP tools are listed below by area.
 ### Tracks & Mixer
 - `list_tracks`: Compactly list all session tracks (and optionally returns and master) with routing, mute/solo/arm, fold/visibility, device count, and arrangement clip count.
 - `get_track_info`: Detailed track info including mixer state, devices, clip slots (`include_clip_slots`), routing, monitoring, group/fold state, freeze status, take-lane count, and `overridden_by_session`.
-- `create_midi_track`: Insert a new MIDI track (`index` is 0-based; `-1` appends at the end).
+- `create_midi_track`: Insert a new MIDI track at a 1-based `index` (`-1` appends at the end).
 - `set_track_name`: Rename a track.
 - `duplicate_track`: Duplicate a session track immediately after the source, with optional rename, `clear_clips`, and `clear_take_lanes` (macOS UI when clearing take lanes).
 - `select_track`: Set Live's selected track directly and read the selection back.
@@ -318,7 +318,7 @@ All 100 registered MCP tools are listed below by area.
 - `get_track_automation` / `set_track_automation`: Read or write Arrangement track automation breakpoints (including song tempo) in display units. Sampling at `beats` uses only the Remote Script; listing breakpoints and writing/clearing require **macOS**.
 - `get_track_delay` / `set_track_delay`: Read or set a track's mixer Track Delay in milliseconds (-1000 to 1000 ms) with read-back (**macOS only**).
 - `freeze_tracks` / `unfreeze_tracks`: Freeze or unfreeze tracks sequentially via Live's Arrangement context menu with progress notifications (**macOS only**).
-- `capture_device_window`: Capture a VST/VST3/AU plug-in window (or a `while_playing` sequence) as PNG by window ID (**macOS only**; takes **0-based** `track_index` and `device_index`; also needs Screen Recording permission).
+- `capture_device_window`: Capture a VST/VST3/AU plug-in window (or a `while_playing` sequence) as PNG by window ID (**macOS only**; also needs Screen Recording permission).
 - `export_audio` / `export_video`: Render audio (`wav`, `aiff`, `flac`, `mp3`) or video + audio via File > Export Audio/Video with typed range, rendered track selection, and `afinfo` verification (**macOS only**).
 
 ---
@@ -507,7 +507,7 @@ Each track entry returns `peak` and `average` with Live's raw 0.0–1.0 values (
 
 ## Plug-in window capture (macOS)
 
-Several plug-ins show useful state only in their own window (a guitar plug-in's neck display, a drum library's mapping page). Live's API cannot open a plug-in window, so `capture_device_window(track_index, device_index, output_path=None, leave_open=None, while_playing=None, overwrite=False)` does it through macOS accessibility and returns the path of a PNG. Unlike most other tools (which use 1-based indices), `capture_device_window` takes **0-based** `track_index` and `device_index` (matching the 0-based `index` fields inside `get_track_info`'s JSON output). The device must be a VST, VST3 or AU plug-in.
+Several plug-ins show useful state only in their own window (a guitar plug-in's neck display, a drum library's mapping page). Live's API cannot open a plug-in window, so `capture_device_window(track_index, device_index, output_path=None, leave_open=None, while_playing=None, overwrite=False)` does it through macOS accessibility and returns the path of a PNG. `track_index` and `device_index` are 1-based, and the device must be a VST, VST3 or AU plug-in.
 
 - It selects the device's track, presses the device's window button, finds the new window in the window list and captures that one window by its window id (`screencapture -l <id>`): never the screen, never a region. The file is checked to be a real PNG of a plausible size before it is returned, and the reply gives the window's title and size.
 - The window is never chosen because it is frontmost or by its position. It must belong to Live and be tied to the device: it is the one new window that appeared when the device's button was pressed, or an already-open window whose title names the device and its track. When look-alike titles make that ambiguous (the same plug-in on two tracks), the device's own button closes and reopens its window to see which one goes away. Anything that cannot be told apart fails with no file written.
