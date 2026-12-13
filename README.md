@@ -121,8 +121,6 @@ This project provides comprehensive, programmatic control over the Ableton Live 
 git clone https://github.com/l50/ableton-mcp-extended.git
 cd ableton-mcp-extended
 pip install -e .
-# or, with uv:
-# uv sync
 ```
 
 ### 2. **Install Ableton Script**

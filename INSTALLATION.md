@@ -33,7 +33,7 @@ First, clone the repository and install the required Python package.
     ```
 
 2.  **Install the Package:**
-    This command installs the project in editable mode (or run `uv sync` if you use `uv`).
+    This command installs the project in editable mode.
     ```bash
     pip install -e .
     ```
