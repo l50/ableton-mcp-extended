@@ -446,7 +446,7 @@ def ui_lane_candidates(api_names: list[str], ui_names: list[str], api_index: int
 # ── the accessibility ops ────────────────────────────────────────
 
 # JavaScript for Automation added to the export driver's script. Written after the probe on a real
-# Live 12.4.16 (see proof.md); the base script gives it findMain, press, requireFront, safe, delay,
+# Live 12.4.16 (see proof.md); the base script gives it press, requireFront, safe, delay,
 # SE and uiRole/uiName.
 TAKE_LANE_JXA = r"""
 var TL_TITLE = 'Arrangement Editor', TL_HEADERS = 'Track Headers', TL_BRACE = 'Loop Brace';

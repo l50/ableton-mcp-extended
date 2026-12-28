@@ -191,11 +191,11 @@ class UIScriptingError(ExportError):
     """osascript itself failed (permissions, timeout, bad output)."""
 
 
-# ── request and plan ─────────────────────────────────────────────
-
-
 class UIScriptingTimeout(UIScriptingError):
     """A UI scripting op did not answer in time. It may still have done part of its work."""
+
+
+# ── request and plan ─────────────────────────────────────────────
 
 
 @dataclass
