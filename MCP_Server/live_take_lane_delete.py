@@ -51,7 +51,13 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from MCP_Server import live_export, live_time_edit, live_ui_state, remote_script_compat
+from MCP_Server import (
+    connection,
+    live_export,
+    live_time_edit,
+    live_ui_state,
+    remote_script_compat,
+)
 from MCP_Server.live_track_delay import resolve_track
 
 CLIP = "clip"
@@ -80,7 +86,32 @@ IDENTITY_POLL_SECONDS = 0.3
 # long it must then stay the same before it is believed.
 SETTLE_TIMEOUT_SECONDS = 4.0
 SETTLE_POLL_SECONDS = 0.25
+
+# One accessibility step normally takes a second or two. A step that needs this long will not get
+# better by being asked again, so the limit is well under the export driver's.
+STEP_TIMEOUT_SECONDS = 20.0
+# After this many steps ran out of time, nothing more is asked of Live's UI in the call: the first one
+# ends the work, and the clean-up gets one more chance.
+MAX_TIMEOUTS = 2
+# The size check before the UI is touched. A delete reads the header rows about STATE_READS times and
+# the whole Set SET_READS times, and the waits built into its steps come to about FIXED_SECONDS.
+STATE_READS = 14
+SET_READS = 4
+FIXED_SECONDS = 30.0
+MAX_ESTIMATE_SECONDS = 120.0
+# A first read of the Set that takes longer than this is over the estimate whatever the headers take.
+MAX_SET_READ_SECONDS = (MAX_ESTIMATE_SECONDS - FIXED_SECONDS) / SET_READS
 FOCUS_MENUS = {"arrangement": "Arrangement View", "session": "Session View"}
+
+
+BY_HAND = (
+    "Nothing was changed. Delete the item by hand in Live, or remove tracks and take lanes the Set no "
+    "longer needs and try again"
+)
+ONE_BY_ONE = (
+    "The Remote Script in Live reads the clips one command at a time, which is slow in a large Set: "
+    + NEWER_SCRIPT
+)
 
 
 class TakeLaneDeleteError(Exception):
@@ -107,8 +138,6 @@ def _number(value: Any, field: str) -> int:
 
 
 def _default_live() -> Any:
-    from MCP_Server import connection
-
     return connection.get_ableton_connection()
 
 
@@ -138,30 +167,34 @@ def lane_view(lanes: list[dict[str, Any]] | None) -> list[tuple]:
     return [(lane.get("name"), [_clip_key(c) for c in lane.get("clips") or []]) for lane in lanes]
 
 
-def read_track(live: Any, index: int) -> dict[str, Any]:
+def _track_from_row(live: Any, row: dict[str, Any]) -> dict[str, Any]:
     """One track as Live reports it now: its main lane in full, and its take lanes.
 
-    ``index`` is the Remote Script's 0-based track index. A MIDI clip of the main lane is
-    read with its notes. A track without take lanes (a group track, say) has ``lanes`` None.
+    ``row`` is its row of get_arrangement_info. A MIDI clip of the main lane is read with its
+    notes. A track without take lanes (a group track, say) has ``lanes`` None. What the row does
+    not carry (an older Remote Script) is asked for clip by clip.
     """
-    info = live.send_command("get_arrangement_info", {"track_index": index})
-    rows = [row for row in info.get("tracks") or [] if row.get("index") == index]
-    if not rows:
-        return {"name": None, "main": None, "lanes": None}
-    row = rows[0]
+    index = int(row["index"])
     main = []
     for position, clip in enumerate(row.get("arrangement_clips") or []):
         item = dict(clip)
-        if clip.get("is_midi"):
+        if clip.get("is_midi") and "notes" not in clip:
             reply = live.send_command(
                 "get_arrangement_clip_notes", {"track_index": index, "clip_index": position}
             )
             item["notes"] = reply.get("notes")
         main.append(item)
-    try:
-        lanes = live.send_command("get_take_lanes", {"track_index": index}).get("take_lanes")
-    except Exception as e:
-        lanes = {"unreadable": str(e)}
+    if "take_lanes" in row:
+        lanes = row["take_lanes"]
+    elif "take_lanes_error" in row:
+        lanes = {"unreadable": row["take_lanes_error"]}
+    else:
+        try:
+            lanes = live.send_command("get_take_lanes", {"track_index": index}).get("take_lanes")
+        except (Refused, connection.AbletonTimeoutError):
+            raise
+        except Exception as e:
+            lanes = {"unreadable": str(e)}
     return {
         "name": row.get("name"),
         "main": main,
@@ -170,11 +203,45 @@ def read_track(live: Any, index: int) -> dict[str, Any]:
     }
 
 
+class _TimedLive:
+    """Passes commands on to Live until the time for the first read of the Set is up, then refuses."""
+
+    def __init__(self, run: _Run):
+        self.run = run
+        self.deadline = run.clock() + MAX_SET_READ_SECONDS
+
+    def send_command(self, name: str, params: dict[str, Any] | None = None) -> Any:
+        if self.run.clock() > self.deadline:
+            raise Refused(
+                f"this Set is too large to delete from in reasonable time: its clips could not be read "
+                f"within {MAX_SET_READ_SECONDS:.1f} s. {self.run.advice}"
+            )
+        reply = self.run.live.send_command(name, params)
+        if name == "get_arrangement_info" and "next_index" not in reply:
+            self.run.advice = f"{ONE_BY_ONE}. {BY_HAND}"
+        return reply
+
+
 def read_set(live: Any) -> dict[int, dict[str, Any]]:
-    """Every track's main lane and take lanes, keyed by the Remote Script's 0-based index."""
-    info = live.send_command("get_arrangement_info", {"track_index": -1})
-    indices = [int(row["index"]) for row in info.get("tracks") or []]
-    return {index: read_track(live, index) for index in indices}
+    """Every track's main lane and take lanes, keyed by the Remote Script's 0-based index.
+
+    Live answers a command only on its next tick, so the notes and take lanes are asked for in one
+    command for the whole Set (in pages when it is large), not one command per clip and track.
+    """
+    tracks: dict[int, dict[str, Any]] = {}
+    start: Any = 0
+    while start is not None:
+        reply = live.send_command(
+            "get_arrangement_info",
+            {"track_index": -1, "include_contents": True, "from_index": start},
+        )
+        for row in reply.get("tracks") or []:
+            tracks[int(row["index"])] = _track_from_row(live, row)
+        following = reply.get("next_index")
+        if following is not None and following <= start:
+            raise TakeLaneDeleteError("the Set could not be read: Live repeats the same tracks")
+        start = following
+    return tracks
 
 
 def _canonical(value: Any) -> str:
@@ -379,23 +446,39 @@ def ui_lane_candidates(api_names: list[str], ui_names: list[str], api_index: int
 # ── the accessibility ops ────────────────────────────────────────
 
 # JavaScript for Automation added to the export driver's script. Written after the probe on a real
-# Live 12.4.16 (see proof.md); the base script gives it findMain, press, requireFront, safe, delay,
-# SE and uiKids/uiRole/uiDesc/uiName.
+# Live 12.4.16 (see proof.md); the base script gives it press, requireFront, safe, delay,
+# SE and uiRole/uiName.
 TAKE_LANE_JXA = r"""
 var TL_TITLE = 'Arrangement Editor', TL_HEADERS = 'Track Headers', TL_BRACE = 'Loop Brace';
 var TL_SHOW = 'Show/Hide Take Lanes', TL_LANE_FIELD = 'Take Lane', TL_TRACK_FIELD = 'Track Title Bar';
+// Reading one property of one element is one Apple Event, and each of them makes System Events find the
+// element again from the top. A Set shows a header row for every track AND every take lane, so reading
+// the rows control by control takes minutes in a large Set. list.uiElements.name() asks for the property
+// of every child in ONE event, and list.uiElements.uiElements.name() for that of every grandchild (a
+// list per child). Everything below that grows with the Set is read that way.
 function tlArrangement(p) {
-  var content = findMain(p);
-  if (!content) return null;
-  for (var i = 0; i < content.kids.length; i++)
-    if (uiRole(content.kids[i]) === 'AXGroup' && uiName(content.kids[i]) === 'Arrangement') return content.kids[i];
+  var ws = safe(function () { return p.windows(); }, []);
+  for (var i = 0; i < ws.length; i++) {
+    var tops = safe(function () { return ws[i].uiElements.role(); }, []);
+    for (var j = 0; j < tops.length; j++) {
+      if (tops[j] !== 'AXGroup') continue;
+      var top = ws[i].uiElements[j];
+      var names = safe(function () { return top.uiElements.name(); }, []);
+      var roles = safe(function () { return top.uiElements.role(); }, []);
+      var at = {};
+      for (var k = 0; k < names.length; k++)
+        if (roles[k] === 'AXGroup' && at[names[k]] === undefined) at[names[k]] = k;
+      if (at.Control === undefined) continue;
+      return at.Arrangement === undefined ? null : top.uiElements[at.Arrangement];
+    }
+  }
   return null;
 }
 function tlChildBy(arr, desc, name) {
-  var ks = uiKids(arr);
-  for (var i = 0; i < ks.length; i++)
-    if ((desc && uiDesc(ks[i]) === desc) || (name && uiName(ks[i]) === name)) return ks[i];
-  return null;
+  var descs = desc ? safe(function () { return arr.uiElements.description(); }, []) : [];
+  var names = name ? safe(function () { return arr.uiElements.name(); }, []) : [];
+  var i = desc ? descs.indexOf(desc) : names.indexOf(name);
+  return i < 0 ? null : arr.uiElements[i];
 }
 function tlFrame(el) {
   var pos = safe(function () { return el.position(); }, null), size = safe(function () { return el.size(); }, null);
@@ -405,26 +488,54 @@ function tlTitle(arr) {
   var ed = tlChildBy(arr, TL_TITLE, null);
   return ed ? String(uiName(ed)) : null;
 }
-// The children of a header list as index-based references. el.uiElements() hands back references by
-// NAME where an element has one, so rows that share a name (lanes Live calls "Lane", two tracks with
-// one name) would all resolve to the first of them: the same position and the same menu. el.uiElements[i]
-// is the i-th child itself.
-function tlKidsByIndex(el) {
-  var n = safe(function () { return el.uiElements().length; }, 0), out = [];
-  for (var i = 0; i < n; i++) out.push(el.uiElements[i]);
-  return out;
-}
-// One header row: its kind (track, lane or other), its name and the controls it holds.
-function tlRow(row) {
-  var out = {el: row, kind: 'other', name: String(uiName(row)), toggle: null};
-  uiKids(row).forEach(function (c) {
-    var d = uiDesc(c);
-    if (d === 'Main Track Title Bar') out.kind = 'main';
-    else if (d === TL_TRACK_FIELD) { out.kind = 'track'; out.name = String(safe(function () { return c.value(); }, '')); }
-    else if (d === TL_LANE_FIELD) { out.kind = 'lane'; out.name = String(safe(function () { return c.value(); }, '')); }
-    else if (d === TL_SHOW) out.toggle = c;
+// Every header row of the Set: its kind (track, lane, main or other), its name and where its Show/Hide
+// Take Lanes checkbox is. Two events, however many rows there are.
+// A row is only ever addressed by its INDEX, hdr.uiElements[i]: el.uiElements() hands back references by
+// NAME where an element has one, so rows that share a name (lanes Live calls "Lane", two tracks with one
+// name) would all resolve to the first of them: the same position and the same menu.
+function tlRows(hdr) {
+  var descs, values, problem = '';
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      descs = hdr.uiElements.uiElements.description();
+      values = hdr.uiElements.uiElements.value();
+      if (tlSameShape(descs, values)) { problem = ''; break; }
+      problem = 'the rows changed while they were read';
+    } catch (e) { problem = String((e && e.message) || e); }
+    delay(0.3);
+  }
+  if (problem) throw new Error("the Arrangement's track headers could not be read: " + problem);
+  return descs.map(function (ds, i) {
+    var out = {index: i, el: hdr.uiElements[i], kind: 'other', name: '', toggle: null, on: null};
+    ds.forEach(function (d, c) {
+      var v = values[i][c];
+      if (d === 'Main Track Title Bar') out.kind = 'main';
+      else if (d === TL_TRACK_FIELD || d === TL_LANE_FIELD) {
+        out.kind = d === TL_TRACK_FIELD ? 'track' : 'lane';
+        out.name = String(v === null || v === undefined ? '' : v);
+      } else if (d === TL_SHOW) { out.toggle = out.el.uiElements[c]; out.on = v === 1 || v === true; }
+    });
+    return out;
   });
-  return out;
+}
+function tlSameShape(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++)
+    if (!Array.isArray(a[i]) || !Array.isArray(b[i]) || a[i].length !== b[i].length) return false;
+  return true;
+}
+// The name a single header row carries NOW, read from that row alone, for its kind of name field.
+function tlNameNow(el, field) {
+  var i = safe(function () { return el.uiElements.description(); }, []).indexOf(field);
+  return i < 0 ? null : String(safe(function () { return el.uiElements[i].value(); }, ''));
+}
+// The frames of every header row, two events.
+function tlRowFrames(hdr) {
+  var pos = safe(function () { return hdr.uiElements.position(); }, []);
+  var size = safe(function () { return hdr.uiElements.size(); }, []);
+  return pos.map(function (at, i) {
+    return at && size[i] ? {x: at[0], y: at[1], w: size[i][0], h: size[i][1]} : null;
+  });
 }
 // The occurrence-th TRACK row named cmd.track_name and the lane rows that follow it.
 function tlTrack(p, cmd) {
@@ -432,25 +543,27 @@ function tlTrack(p, cmd) {
   if (!arr) return {error: "the Arrangement view is not showing"};
   var hdr = tlChildBy(arr, TL_HEADERS, null);
   if (!hdr) return {error: "the Arrangement's track headers were not found"};
-  var rows = tlKidsByIndex(hdr).map(tlRow), idx = [], main = null, i;
+  var rows = tlRows(hdr), idx = [], main = null, i;
   for (i = 0; i < rows.length; i++) {
     if (rows[i].kind === 'track' && rows[i].name === cmd.track_name) idx.push(i);
     if (rows[i].kind === 'main') main = rows[i];
   }
   var at = idx[cmd.occurrence || 0];
-  if (at === undefined) return {arr: arr, found: false, count: idx.length, main: main};
-  var lanes = [];
-  for (i = at + 1; i < rows.length && rows[i].kind === 'lane'; i++) lanes.push(rows[i]);
-  return {arr: arr, found: true, count: idx.length, track: rows[at], lanes: lanes, main: main};
+  var out = {arr: arr, hdr: hdr, rows: rows.length, found: at !== undefined, count: idx.length, main: main};
+  if (!out.found) return out;
+  out.track = rows[at];
+  out.lanes = [];
+  for (i = at + 1; i < rows.length && rows[i].kind === 'lane'; i++) out.lanes.push(rows[i]);
+  return out;
 }
 function tlMenuMark(p, menu, item) {
-  var items = safe(function () { return p.menuBars[0].menuBarItems.byName(menu).menus[0].menuItems(); }, []);
-  for (var i = 0; i < items.length; i++)
-    if (safe(function () { return items[i].name(); }, '') === item)
-      return {found: true, item: items[i],
-              on: !!safe(function () { return items[i].attributes.byName('AXMenuItemMarkChar').value(); }, null),
-              enabled: !!safe(function () { return items[i].enabled(); }, false)};
-  return {found: false};
+  var list = safe(function () { return p.menuBars[0].menuBarItems.byName(menu).menus[0]; }, null);
+  var i = list ? safe(function () { return list.menuItems.name(); }, []).indexOf(item) : -1;
+  if (i < 0) return {found: false};
+  var it = list.menuItems[i];
+  return {found: true, item: it,
+          on: !!safe(function () { return it.attributes.byName('AXMenuItemMarkChar').value(); }, null),
+          enabled: !!safe(function () { return it.enabled(); }, false)};
 }
 function tlDeleteEnabled(p) {
   var m = tlMenuMark(p, 'Edit', 'Delete');
@@ -473,24 +586,32 @@ function tlState(p, cmd) {
              frame: editor ? tlFrame(editor) : null,
              device_view: (function () { var m = tlMenuMark(p, 'View', 'Device View'); return m.found ? m.on : null; })()};
   var brace = tlChildBy(t.arr, null, TL_BRACE), marks = {};
-  if (brace) uiKids(brace).forEach(function (m) {
-    var n = uiName(m), f = tlFrame(m);
-    if (/Arrangement Loop Start$/.test(n)) marks.start = f;
-    if (/Arrangement Loop End$/.test(n)) marks.end = f;
-  });
+  if (brace) {
+    var frames = tlRowFrames(brace);
+    safe(function () { return brace.uiElements.name(); }, []).forEach(function (n, i) {
+      if (/Arrangement Loop Start$/.test(n)) marks.start = frames[i];
+      if (/Arrangement Loop End$/.test(n)) marks.end = frames[i];
+    });
+  }
   out.loop_markers = marks;
+  out.header_rows = t.rows;
   if (!t.found) return out;
-  out.main_row = t.main ? tlFrame(t.main.el) : null;
-  out.lanes_shown = t.track.toggle ? safe(function () { return t.track.toggle.value() === 1; }, null) : null;
-  out.track_row = tlFrame(t.track.el);
+  var at = tlRowFrames(t.hdr);
+  out.main_row = t.main ? at[t.main.index] || null : null;
+  out.lanes_shown = t.track.toggle ? t.track.on : null;
+  out.track_row = at[t.track.index] || null;
+  out.track_row_index = t.track.index;
   out.lane_names = t.lanes.map(function (l) { return l.name; });
-  out.lane_rows = t.lanes.map(function (l) { return tlFrame(l.el); });
+  out.lane_rows = t.lanes.map(function (l) { return at[l.index] || null; });
   return out;
 }
 function tlLaneRow(t, cmd) {
   var lane = t.lanes[cmd.lane_position];
   if (!lane) return {error: 'the track shows no lane at position ' + cmd.lane_position};
   if (lane.name !== cmd.lane_name) return {error: "the lane at position " + cmd.lane_position + " is named '" + lane.name + "', not '" + cmd.lane_name + "'"};
+  // the row is about to be acted on by its index: read that one row again, by itself
+  var now = tlNameNow(lane.el, TL_LANE_FIELD);
+  if (now !== cmd.lane_name) return {error: "the lane header at position " + cmd.lane_position + " now reads '" + now + "', not '" + cmd.lane_name + "'"};
   return {lane: lane};
 }
 // Whether a header row is on screen: a menu opened on a row outside the editor does not select it.
@@ -512,9 +633,25 @@ function tlOpenMenu(p, cmd, row) {
 function tlCloseMenu(p, cmd) {
   if (!tlMenuWindowItems(p).length) return true;
   requireFront(p, cmd, 'Esc');
-  SE.keyCode(53);
+  ObjC.import('CoreGraphics');
+  tlPost($.CGEventCreateKeyboardEvent($(), 53, true));
+  tlPost($.CGEventCreateKeyboardEvent($(), 53, false));
   delay(0.4);
   return tlMenuWindowItems(p).length === 0;
+}
+// Every event this tool posts goes through here with no modifier flags: a new event takes over the modifier
+// keys macOS reports as held, and with one a wheel event does not scroll the Arrangement, so a
+// lane off screen is never reached, and a click adds to the selection.
+function tlPost(ev) {
+  $.CGEventSetFlags(ev, 0);
+  $.CGEventPost($.kCGHIDEventTap, ev);
+}
+function tlClickAt(x, y) {
+  var pt = $.CGPointMake(x, y);
+  tlPost($.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
+  delay(0.05);
+  tlPost($.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
+  delay(0.8);
 }
 function tlInside(frame, x, y, margin) {
   return !!frame && x >= frame.x + margin && x <= frame.x + frame.w - margin &&
@@ -544,19 +681,24 @@ function tlDispatch(cmd, p) {
     return {was: m.on, now: now.found ? now.on : null};
   }
   if (cmd.op === 'tl_scroll') {
-    var s = tlTrack(p, cmd);
-    if (s.error) return {ok: false, error: s.error};
-    var ed = tlChildBy(s.arr, TL_TITLE, null), fr = ed ? tlFrame(ed) : null;
+    // A scroll moves every row by the same distance, so one row says how far: cmd.row is the index of
+    // the header row to watch. The whole header list is not read again for a step.
+    var sa = tlArrangement(p);
+    if (!sa) return {ok: false, error: 'the Arrangement view is not showing'};
+    var ed = tlChildBy(sa, TL_TITLE, null), fr = ed ? tlFrame(ed) : null;
     if (!fr) return {ok: false, error: 'the Arrangement Editor was not found'};
+    var sh = tlChildBy(sa, TL_HEADERS, null);
     requireFront(p, cmd, 'the scroll');
     ObjC.import('CoreGraphics');
     var px = fr.x + fr.w / 2, py = fr.y + fr.h / 2;
     $.CGWarpMouseCursorPosition($.CGPointMake(px, py));
     delay(0.2);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateScrollWheelEvent($(), $.kCGScrollEventUnitLine, 1, cmd.lines));
+    tlPost($.CGEventCreateScrollWheelEvent($(), $.kCGScrollEventUnitLine, 1, cmd.lines));
     delay(0.6);
-    return {scrolled: cmd.lines};
+    return {scrolled: cmd.lines, row: sh && cmd.row !== undefined ? tlFrame(sh.uiElements[cmd.row]) : null};
   }
+  // Esc for a menu a step left open when it was cut short; nothing is pressed when none is open.
+  if (cmd.op === 'tl_close_menu') return {menu_closed: tlCloseMenu(p, cmd)};
   if (cmd.op === 'tl_click') {
     var c = tlTrack(p, cmd);
     if (c.error) return {ok: false, error: c.error};
@@ -568,11 +710,7 @@ function tlDispatch(cmd, p) {
       return {ok: false, error: 'the click point is on the pinned Main track, so nothing was clicked'};
     requireFront(p, cmd, 'the click');
     ObjC.import('CoreGraphics');
-    var pt = $.CGPointMake(cmd.x, cmd.y);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
-    delay(0.05);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
-    delay(0.8);
+    tlClickAt(cmd.x, cmd.y);
     return {clicked: [cmd.x, cmd.y]};
   }
   if (cmd.op === 'tl_select_lane') {
@@ -602,11 +740,7 @@ function tlDispatch(cmd, p) {
       return {ok: false, error: 'the track header click point (' + kx + ', ' + ky + ') is not inside the track headers, so nothing was clicked'};
     requireFront(p, cmd, 'the click');
     ObjC.import('CoreGraphics');
-    var kp = $.CGPointMake(kx, ky);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, kp, $.kCGMouseButtonLeft));
-    delay(0.05);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, kp, $.kCGMouseButtonLeft));
-    delay(0.8);
+    tlClickAt(kx, ky);
     return {clicked: [kx, ky]};
   }
   if (cmd.op === 'tl_selection') {
@@ -692,7 +826,32 @@ def _runner_with_script(script: str) -> Callable[..., Any]:
 
 def default_driver() -> Any:
     """The accessibility driver with the take-lane ops added."""
-    return live_export.JXADriver(runner=_runner_with_script(build_script()))
+    return live_export.JXADriver(
+        runner=_runner_with_script(build_script()), timeout=STEP_TIMEOUT_SECONDS
+    )
+
+
+class _PatienceDriver:
+    """Passes steps on to a driver until MAX_TIMEOUTS of them ran out of time, then asks no more.
+
+    When Live's UI does not answer, every further step would use up its whole limit too, and the
+    caller would wait minutes for an error that was known after the first one.
+    """
+
+    def __init__(self, driver: Any):
+        self.driver = driver
+        self.timed_out: list[str] = []
+
+    def call(self, op: str, **params: Any) -> dict[str, Any]:
+        if len(self.timed_out) >= MAX_TIMEOUTS:
+            raise TakeLaneDeleteError(
+                f"{op} was not tried: Live's UI stopped answering ({', '.join(self.timed_out)} timed out)"
+            )
+        try:
+            return self.driver.call(op, **params)
+        except live_export.UIScriptingTimeout:
+            self.timed_out.append(op)
+            raise
 
 
 # ── what Live says is selected ──────────────────────────────────
@@ -717,7 +876,10 @@ HEADER_OFFSET_PT = 8.0
 LOOP_END_MARKER_OFFSET_PT = 12.0
 MIN_CLIP_WIDTH_PT = 10.0
 MAX_SCROLL_STEPS = 40
-MAX_SCROLL_LINES = 3
+# The most lines one step scrolls once a line has been measured: a lane may be thousands of points away.
+MAX_SCROLL_LINES = 1000
+# The fewest: Live 12.4.17 moves the rows 10 pt a line, but 30 pt for one, two or three lines alike.
+MIN_SCROLL_LINES = 5
 SCROLL_TOLERANCE_PT = 3.0
 CLICK_MARGIN_PT = 4.0
 
@@ -917,8 +1079,10 @@ class _Run:
         self.view_before: dict[str, Any] = {}
         self.lanes_changed = False
         self.device_changed = False
-        self.per_line: float | None = None
+        self.per_line: float | None = None  # pt the rows move per wheel line, once measured
+        self.advice = BY_HAND  # what a refusal of a Set that is too large tells the user to do
         self.title_before: str | None = None
+        self.last_state: dict[str, Any] | None = None  # the UI state, when nothing was done since
         self.selection_touched = False
         self.identity = False  # the Remote Script can name the selected clip
         self.rename = False  # the Remote Script can rename a take lane
@@ -1196,21 +1360,25 @@ def _undo(run: _Run, before: dict[int, dict[str, Any]]) -> dict[str, Any]:
     """Press Live's Undo (only when its menu item names a delete) and prove the Set is as before.
 
     A lane that was given a temporary name comes back under it, so its own name is put back
-    before the Set is compared with how it was.
+    before the Set is compared with how it was. An undo that ran out of time may have been done, so
+    the Set decides then too; Undo is never pressed twice.
     """
     report: dict[str, Any] = {"attempted": True}
     try:
-        reply = run.call("tl_undo", expect="Delete")
-        report["menu_item"] = reply.get("clicked")
+        try:
+            reply = run.call("tl_undo", expect="Delete")
+            report["menu_item"] = reply.get("clicked")
+        except live_export.UIScriptingTimeout as e:
+            report["menu_item"] = f"unknown: {e}"
+            run.warnings.append(f"{e}: whether it undid the delete was read from the Set")
+        _restore_name(run)
+        state = read_set(run.live)
+        if not sets_equal(state, before):
+            run.sleep(SETTLE_POLL_SECONDS * 4)
+            state = read_set(run.live)
+        report["restored"] = sets_equal(state, before)
     except Exception as e:
         report.update({"restored": False, "error": str(e)})
-        return report
-    _restore_name(run)
-    state = read_set(run.live)
-    if not sets_equal(state, before):
-        run.sleep(SETTLE_POLL_SECONDS * 4)
-        state = read_set(run.live)
-    report["restored"] = sets_equal(state, before)
     return report
 
 
@@ -1237,60 +1405,82 @@ def _row_inside(
     )
 
 
+def _scroll_step(
+    run: _Run, ui: dict[str, Any], lines: int, call: Callable[..., dict[str, Any]]
+) -> tuple[dict[str, Any], float]:
+    """Scroll by ``lines`` and return the state with every row moved, and how far the rows moved.
+
+    A scroll moves all header rows by the same distance, so only the track's own row is read again
+    and the other rows are moved by what it moved. The caller reads the whole state again before it
+    acts on a row.
+    """
+    row = ui.get("track_row")
+    reply = call("tl_scroll", lines=lines, row=ui.get("track_row_index"))
+    now = reply.get("row")
+    if not row or not now:
+        raise TakeLaneDeleteError("the track's header could not be read after a scroll")
+    moved = now["y"] - row["y"]
+
+    def shifted(r: dict[str, Any] | None) -> dict[str, Any] | None:
+        return {**r, "y": r["y"] + moved} if r else r
+
+    return {
+        **ui,
+        "track_row": now,
+        "lane_rows": [shifted(r) for r in ui.get("lane_rows") or []],
+    }, moved
+
+
 def _scroll_until_visible(
     run: _Run,
     ui: dict[str, Any],
     pick: Callable[[dict[str, Any]], dict[str, Any] | None],
-    fetch: Callable[[], dict[str, Any]],
+    call: Callable[..., dict[str, Any]],
     what: str,
     full: bool = True,
 ) -> dict[str, Any]:
     """Scroll by mouse wheel until the row ``pick`` finds in ``ui`` is inside the editor.
 
     Which way a wheel line moves the rows and how far are measured, not assumed (see
-    _scroll_lines). ``fetch`` reads the state again after each step. The scroll position is
-    put back by _restore_view.
+    _scroll_by). ``call`` runs an op on the track the row belongs to. Between steps the rows are
+    moved by what one row moved; where they really are is read once more at the end, and the row
+    must be inside the editor in that read. The scroll position is put back by _restore_view.
     """
-    per_line: float | None = None
+    fresh = True
     for _ in range(MAX_SCROLL_STEPS):
         row, frame = pick(ui), _usable_frame(ui)
         if not row or not frame:
             raise TakeLaneDeleteError(f"Live shows no row for {what}")
         if _row_inside(frame, row, full):
-            return ui
+            if fresh:
+                return ui
+            ui, fresh = call("tl_state"), True
+            continue
         if full:
             top, bottom = frame["y"] + CLICK_MARGIN_PT, frame["y"] + frame["h"] - row["h"]
             need = top - row["y"] if row["y"] < top else bottom - row["y"]
         else:
             need = (frame["y"] + frame["h"] / 2) - (row["y"] + row["h"] / 2)
-        lines = _scroll_lines(need, per_line)
-        before_y = row["y"]
-        run.call("tl_scroll", lines=lines)
-        ui = fetch()
-        moved = (pick(ui) or row)["y"] - before_y
-        if abs(moved) < 1 and per_line is None:
-            # the first line went the way the view cannot move (it is at that end): try the other
-            lines = -lines
-            run.call("tl_scroll", lines=lines)
-            ui = fetch()
-            moved = (pick(ui) or row)["y"] - before_y
+        ui, moved = _scroll_by(run, ui, need, call)
+        fresh = False
         if abs(moved) < 1:
             raise TakeLaneDeleteError(
                 f"the Arrangement does not scroll, so {what} cannot be brought into view"
             )
-        per_line = moved / lines
-        run.per_line = per_line
     raise TakeLaneDeleteError(f"{what} could not be scrolled into view")
 
 
-def _bring_into_view(run: _Run, position: int, full: bool = True) -> dict[str, Any]:
+def _bring_into_view(
+    run: _Run, position: int, full: bool = True, ui: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Show the lane's row inside the Arrangement Editor.
 
     The Device View is hidden when the editor is too short to hold a lane (Live shows the
     Arrangement 61 pt tall with it); the lanes are then scrolled until the lane's row is inside
-    the editor. Every change is put back by _restore_view.
+    the editor. ``ui`` is the state when it was read just before, else it is read here. Every change
+    is put back by _restore_view.
     """
-    ui = run.call("tl_state")
+    ui = ui or run.call("tl_state")
     rows = ui.get("lane_rows") or []
     if position >= len(rows) or not rows[position] or not ui.get("frame"):
         raise TakeLaneDeleteError("Live shows no row for that take lane")
@@ -1305,23 +1495,57 @@ def _bring_into_view(run: _Run, position: int, full: bool = True) -> dict[str, A
         run,
         ui,
         lambda u: (u.get("lane_rows") or [None] * (position + 1))[position],
-        lambda: run.call("tl_state"),
+        run.call,
         "that take lane",
         full,
     )
 
 
-def _scroll_lines(need: float, per_line: float | None) -> int:
-    """How many wheel lines to scroll to move rows by ``need`` pt, given what one line moved so far.
+def _scroll_by(
+    run: _Run, ui: dict[str, Any], need: float, call: Callable[..., dict[str, Any]]
+) -> tuple[dict[str, Any], float]:
+    """Scroll towards moving the rows by ``need`` pt; returns the state and how far they moved.
 
     Which way a positive line moves the rows, and how far a line goes, are not assumed: the first
-    step is one line, and every step after it uses what the last one measured.
+    scroll is a short one, and every one after it uses what was measured, so a lane thousands of
+    points away takes a few long scrolls. A way shorter than MIN_SCROLL_LINES is made by going that
+    many lines back first, so that the scroll which ends at the place is long enough to be exact.
     """
-    if not per_line:
-        return 1
-    lines = round(need / per_line)
-    if lines == 0:
-        lines = 1 if need / per_line > 0 else -1
+    if run.per_line is None:
+        lines = MIN_SCROLL_LINES
+        ui, moved = _scroll_step(run, ui, lines, call)
+        if abs(moved) < 1:  # the view is at that end and cannot move that way: try the other
+            lines = -lines
+            ui, moved = _scroll_step(run, ui, lines, call)
+        _measure(run, moved, lines)
+        return ui, moved
+    lines, back = _scroll_lines(run.per_line, need), 0.0
+    if abs(lines) < MIN_SCROLL_LINES:
+        away = -MIN_SCROLL_LINES if lines > 0 else MIN_SCROLL_LINES
+        ui, back = _scroll_step(run, ui, away, call)
+        lines = _scroll_lines(run.per_line, lines * run.per_line - back)
+    ui, moved = _scroll_step(run, ui, lines, call)
+    _measure(run, moved, lines)
+    return ui, back + moved
+
+
+def _measure(run: _Run, moved: float, lines: int) -> None:
+    """Remember how far a wheel line moves the rows.
+
+    A scroll that ran into the end of the view moved them less far than its lines say, so the
+    longest line seen is the one to go by. One of fewer than MIN_SCROLL_LINES moves them further
+    than its lines say, so it tells nothing.
+    """
+    if abs(lines) < MIN_SCROLL_LINES:
+        return
+    per_line = moved / lines
+    if abs(moved) >= 1 and (run.per_line is None or abs(per_line) > abs(run.per_line)):
+        run.per_line = per_line
+
+
+def _scroll_lines(per_line: float, need: float) -> int:
+    """The wheel lines that move the rows by ``need`` pt: at least one, at most MAX_SCROLL_LINES."""
+    lines = round(need / per_line) or (1 if need / per_line > 0 else -1)
     return max(-MAX_SCROLL_LINES, min(MAX_SCROLL_LINES, lines))
 
 
@@ -1334,21 +1558,19 @@ def _scroll_back(run: _Run) -> dict[str, Any]:
     """Scroll until the track's row is where it was found (to within a wheel line), and read the state."""
     anchor = run.view_before.get("anchor_y")
     now = run.call("tl_state")
-    per_line: float | None = run.per_line
+    fresh = True
     for _ in range(MAX_SCROLL_STEPS):
         row = now.get("track_row")
         if anchor is None or not row or abs(row["y"] - anchor) <= _scroll_tolerance(run):
-            break
-        lines = _scroll_lines(anchor - row["y"], per_line)
-        run.call("tl_scroll", lines=lines)
-        after = run.call("tl_state")
-        moved = (after.get("track_row") or row)["y"] - row["y"]
+            if fresh:
+                break
+            now, fresh = run.call("tl_state"), True
+            continue
+        now, moved = _scroll_by(run, now, anchor - row["y"], run.call)
+        fresh = False
         if abs(moved) < 1:
             break
-        per_line = moved / lines
-        run.per_line = per_line
-        now = after
-    return now
+    return now if fresh else run.call("tl_state")
 
 
 def _proven_identity(run: _Run, target: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -1486,8 +1708,11 @@ def _put_selection_back(run: _Run, where_before: str, report: dict[str, Any]) ->
     occurrence = run.track["occurrence"] if track == run.track["name"] else 0
     params = {"track_name": track, "occurrence": occurrence}
     restored_as = "track"
-    fetch = lambda: run.driver.call("tl_state", **params)  # noqa: E731
-    state = fetch()
+
+    def call(op: str, **more: Any) -> dict[str, Any]:
+        return run.driver.call(op, **params, **more)
+
+    state = call("tl_state")
     if lane:
         names = list(state.get("lane_names") or [])
         if names.count(lane.group(1)) == 1 and state.get("lanes_shown") is not False:
@@ -1496,13 +1721,11 @@ def _put_selection_back(run: _Run, where_before: str, report: dict[str, Any]) ->
                 run,
                 state,
                 lambda u: (u.get("lane_rows") or [None] * (position + 1))[position],
-                fetch,
+                call,
                 "the lane the selection was on",
                 False,
             )
-            run.driver.call(
-                "tl_select_lane", lane_position=position, lane_name=lane.group(1), **params
-            )
+            call("tl_select_lane", lane_position=position, lane_name=lane.group(1))
             run.steps.append({"op": "tl_select_lane", "lane_name": lane.group(1)})
             restored_as = "lane"
     if restored_as == "track":
@@ -1510,11 +1733,11 @@ def _put_selection_back(run: _Run, where_before: str, report: dict[str, Any]) ->
             run,
             state,
             lambda u: u.get("track_row"),
-            fetch,
+            call,
             "the track the selection was on",
             False,
         )
-        run.driver.call("tl_select_track", **params)
+        call("tl_select_track")
         run.steps.append({"op": "tl_select_track", "track_name": track})
     where_after = selected_on(run.call("tl_selection").get("title"))
     if restored_as == "lane":
@@ -1532,7 +1755,8 @@ def _restore_focus(run: _Run) -> None:
     before = run.focus_before.get("view")
     report: dict[str, Any] = {"before": before}
     try:
-        now = live_ui_state.read_ui_state(run.driver, run.armed_reader)["focus"]["view"]
+        run.last_state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+        now = run.last_state["focus"]["view"]
         report["after"] = now
         if now != before:
             item = FOCUS_MENUS.get(before)
@@ -1543,9 +1767,11 @@ def _restore_focus(run: _Run) -> None:
                     "only the Arrangement and Session views can be put back"
                 )
             else:
+                run.last_state = None
                 run.driver.call("menu", path=[live_ui_state.NAVIGATE_MENU, item])
                 run.steps.append({"op": "menu", "path": [live_ui_state.NAVIGATE_MENU, item]})
-                after = live_ui_state.read_ui_state(run.driver, run.armed_reader)["focus"]["view"]
+                run.last_state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+                after = run.last_state["focus"]["view"]
                 report["after"] = after
                 report["restored"] = after == before
                 if after != before:
@@ -1559,8 +1785,11 @@ def _restore_focus(run: _Run) -> None:
 
 
 def _selection_and_transport(run: _Run, transport_before: dict[str, Any]) -> dict[str, Any]:
-    """Clear a time selection if there is one and check the transport against how it was found."""
-    state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+    """Clear a time selection if there is one and check the transport against how it was found.
+
+    The state _restore_focus read last is used when it has one: nothing was done after that read.
+    """
+    state = run.last_state or live_ui_state.read_ui_state(run.driver, run.armed_reader)
     present = state["time_selection"]["present"]
     if present is True:
         return live_ui_state.finish_ui_tool(run.driver, transport_before, run.armed_reader)
@@ -1580,6 +1809,13 @@ def _finish(run: _Run, transport_before: dict[str, Any], started: bool) -> None:
     """After every call that touched the UI: put back view, selection and focus, check the rest."""
     if not started:
         return
+    timed_out = list(getattr(run.driver, "timed_out", []))
+    if timed_out:
+        # a step that was cut short may have left a header's menu open
+        try:
+            run.call("tl_close_menu")
+        except Exception as e:
+            run.warnings.append(f"could not check for an open menu: {e}")
     for step in (_restore_selection, _restore_view):
         try:
             step(run)
@@ -1610,8 +1846,36 @@ def _finish(run: _Run, transport_before: dict[str, Any], started: bool) -> None:
     run.result["clean"] = bool(clean)
     if not clean and "error" not in run.result:
         run.result["error"] = "Live was not left as it was found: " + "; ".join(run.warnings)
+    elif not clean and timed_out:
+        run.result["error"] += (
+            ". Live's UI did not answer in time, so the view, the selection or the focus may not be "
+            "as found: warnings says what was not put back"
+        )
     if not clean:
         run.result["ok"] = False
+
+
+def _check_size(run: _Run, ui: dict[str, Any], set_seconds: float, state_seconds: float) -> None:
+    """Refuse a Set in which the delete would take too long, from two reads that were timed.
+
+    Both reads change nothing, so a refusal here leaves Live untouched.
+    """
+    estimate = FIXED_SECONDS + SET_READS * set_seconds + STATE_READS * state_seconds
+    if estimate > MAX_ESTIMATE_SECONDS:
+        raise Refused(
+            f"this Set is too large to delete from in reasonable time: reading its "
+            f"{ui.get('header_rows')} track and take-lane headers once took {state_seconds:.1f} s and "
+            f"reading its clips {set_seconds:.1f} s, so the delete would take about {estimate:.0f} s "
+            f"(the limit is {MAX_ESTIMATE_SECONDS:.0f} s). {run.advice}"
+        )
+
+
+def _first_state(run: _Run, set_seconds: float) -> dict[str, Any]:
+    """The first read of the header rows, timed: nothing in Live's UI has been touched yet."""
+    began = run.clock()
+    ui = run.call("tl_state")
+    _check_size(run, ui, set_seconds, run.clock() - began)
+    return ui
 
 
 def _listing_reply(lanes: Any) -> Any:
@@ -1670,6 +1934,14 @@ def _selection_why(
     return why
 
 
+def _unexpected(result: dict[str, Any], e: Exception) -> str:
+    return f"{type(e).__name__}: {e}" + (
+        ". The delete had already been sent: list_take_lanes shows what Live holds now"
+        if result.get("delete_sent")
+        else ""
+    )
+
+
 def _delete(
     tool: str,
     kind: str,
@@ -1699,7 +1971,9 @@ def _delete(
     try:
         run.identity, run.rename = script_features(live)
         result["identity_available"] = run.identity
-        before = read_set(live)
+        began = clock()
+        before = read_set(_TimedLive(run))
+        set_seconds = clock() - began
         track_before = before.get(index)
         if track_before is None:
             raise Refused(
@@ -1723,15 +1997,12 @@ def _delete(
                 {"name": target["clip_name"], "start": target["start"], "end": target["end"]}
             )
 
-        # From here Live's UI is touched.
-        driver = driver or default_driver()
+        driver = _PatienceDriver(driver or default_driver())
         run.driver = driver
         state = live_ui_state.require_safe_to_drive(driver, armed_reader)
         run.focus_before = dict(state.get("focus") or {})
         transport_before = live_ui_state.transport_snapshot(state)
-        started = True
-
-        ui = run.call("tl_state")
+        ui = _first_state(run, set_seconds)
         run.title_before = ui.get("title")
         run.view_before = {
             "lanes_shown": ui.get("lanes_shown"),
@@ -1739,6 +2010,9 @@ def _delete(
         }
         if not ui.get("track_found"):
             raise TakeLaneDeleteError(f"Live shows no track header for {resolved['name']!r}")
+
+        # From here Live's UI is touched.
+        started = True
         if not ui.get("lanes_shown"):
             run.lanes_changed = True
             run.call("tl_show", on=True)
@@ -1771,15 +2045,16 @@ def _delete(
         run.selection_touched = True
         loop = read_loop(live)
         if kind == CLIP:
-            for position in positions:
-                ui = _bring_into_view(run, position)
+            for tried, position in enumerate(positions):
+                # the first row is looked for in the state read just above, any other in a new read
+                ui = _bring_into_view(run, position, ui=None if tried else ui)
                 selection = _select_clip(run, ui, target, position)
                 why = _selection_why(run, selection, target, loop["signature"])
                 if not why:
                     break
             result["lane_position"] = position
         else:
-            _bring_into_view(run, position, full=False)
+            _bring_into_view(run, position, full=False, ui=None if shared else ui)
             run.call("tl_select_lane", lane_position=position, lane_name=target["lane_name"])
             selection = run.call("tl_selection")
             why = _selection_why(run, selection, target, loop["signature"])
@@ -1806,14 +2081,19 @@ def _delete(
                 )
 
         expected = expected_lanes(lanes, kind, lane_index, clip_index)
-        reply = run.call(
-            "tl_delete",
-            kind=kind,
-            lane_position=position,
-            lane_name=target["lane_name"],
-            expect_title=selection["title"],
-        )
-        result["delete_sent"] = reply.get("sent")
+        try:
+            reply = run.call(
+                "tl_delete",
+                kind=kind,
+                lane_position=position,
+                lane_name=target["lane_name"],
+                expect_title=selection["title"],
+            )
+            result["delete_sent"] = reply.get("sent")
+        except live_export.UIScriptingTimeout as e:
+            # Whether Live got the delete is not known, so the Set decides, as after any delete.
+            result["delete_sent"] = f"unknown: {e}"
+            run.warnings.append(f"{e}: whether it deleted anything was read from the Set")
         after = _settled(run, baseline)
         verdict = compare_sets(before, after, index, expected)
         result.update(
@@ -1848,12 +2128,17 @@ def _delete(
         result["error"] = str(e)
         if isinstance(e, Refused):
             result["refused"] = True
+    except (live_export.UIScriptingTimeout, connection.AbletonTimeoutError) as e:
+        if started:
+            result["error"] = _unexpected(result, e)
+        else:
+            result["error"] = (
+                f"this Set is too large, or Live is too busy, to delete from: it could not be read in "
+                f"time ({e}). {run.advice}"
+            )
+            result["refused"] = True
     except Exception as e:
-        result["error"] = f"{type(e).__name__}: {e}" + (
-            ". The delete had already been sent: list_take_lanes shows what Live holds now"
-            if result.get("delete_sent")
-            else ""
-        )
+        result["error"] = _unexpected(result, e)
     finally:
         _restore_name_after(run)
         _finish(run, transport_before, started)

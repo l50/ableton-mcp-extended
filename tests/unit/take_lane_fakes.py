@@ -104,7 +104,9 @@ class FakeSet:
         rename_fails=None,
         rename_undoable=False,
         list_lies=None,
+        page=None,
     ):
+        self.page = page  # tracks per include_contents reply; None: a script without that option
         self.tracks = tracks if tracks is not None else standard_tracks()
         # What Song.View.detail_clip is: set by the UI when a clip is selected, never reset
         # (Live keeps the last selected clip when something else is selected).
@@ -152,6 +154,17 @@ class FakeSet:
         self.tracks = self.undo_stack.pop()
         self.changed(previous)
         return True
+
+    @staticmethod
+    def _lanes(track):
+        return [
+            {
+                "lane_index": a,
+                "name": ln["name"],
+                "clips": [dict(lane_clip(c), clip_index=b) for b, c in enumerate(ln["clips"])],
+            }
+            for a, ln in enumerate(track["lanes"])
+        ]
 
     def _view(self):
         if self._stale is not None and self._stale_reads > 0:
@@ -254,7 +267,19 @@ class FakeSet:
                         "clip_count": len(clips),
                     }
                 )
-            return {"transport": dict(self.transport), "tracks": rows}
+            reply = {"transport": dict(self.transport), "tracks": rows}
+            if self.page and params.get("include_contents"):
+                start = params["from_index"]
+                reply["tracks"] = rows = rows[start : start + self.page]
+                end = start + self.page
+                reply["next_index"] = end if end < len(view) else None
+                for row in rows:
+                    track = view[row["index"]]
+                    for info, clip in zip(row["arrangement_clips"], track["main"]):
+                        if clip["is_midi"]:
+                            info["notes"] = copy.deepcopy(clip["notes"])
+                    row["take_lanes"] = self._lanes(track)
+            return reply
         if name == "get_arrangement_clip_notes":
             clip = view[params["track_index"]]["main"][params["clip_index"]]
             return {
@@ -265,16 +290,7 @@ class FakeSet:
             i = params["track_index"]
             listing = {
                 "track_index": i,
-                "take_lanes": [
-                    {
-                        "lane_index": a,
-                        "name": ln["name"],
-                        "clips": [
-                            dict(lane_clip(c), clip_index=b) for b, c in enumerate(ln["clips"])
-                        ],
-                    }
-                    for a, ln in enumerate(view[i]["lanes"])
-                ],
+                "take_lanes": self._lanes(view[i]),
             }
             if self.list_lies and self.renames:
                 listing = self.list_lies(listing)
@@ -401,6 +417,14 @@ class FakeTakeLaneUI(FakeUI):
     def _row(self, position):
         return {"x": 1123.0, "y": 190.0 + position * 65.0 + self._shift(), "w": 116.0, "h": LANE_H}
 
+    def _track_row(self, name):
+        # another track: below the editor until it is scrolled to
+        y = 81.0 if name == self.track else 500.0
+        return {"x": 1123.0, "y": y + self._shift(), "w": 116.0, "h": 107.0}
+
+    def _header_rows(self):
+        return sum(1 + len(t["lanes"]) for t in self.model.tracks) + 1
+
     # -- the title
     def _where(self):
         total = len(self.model.tracks)
@@ -451,7 +475,7 @@ class FakeTakeLaneUI(FakeUI):
         if track_name != self.track:
             other = next(t for t in self.model.tracks if t["name"] == track_name)
             names = [ln["name"] for ln in other["lanes"]]
-            base = 500.0 + self._shift()  # another track: below the editor until it is scrolled to
+            base = self._track_row(track_name)["y"]
             return {
                 "ok": True,
                 "track_found": True,
@@ -461,7 +485,9 @@ class FakeTakeLaneUI(FakeUI):
                 "main_row": self._main_row(),
                 "lanes_shown": True,
                 "lane_names": names,
-                "track_row": {"x": 1123.0, "y": base, "w": 116.0, "h": 107.0},
+                "track_row": self._track_row(track_name),
+                "track_row_index": 9,
+                "header_rows": self._header_rows(),
                 "lane_rows": [
                     {"x": 1123.0, "y": base + 110.0 + i * 65.0, "w": 116.0, "h": LANE_H}
                     for i in range(len(names))
@@ -477,7 +503,9 @@ class FakeTakeLaneUI(FakeUI):
             "lanes_shown": self.lanes_shown,
             "lane_names": self._ui_names(),
             "lane_rows": [self._row(i) for i in range(len(self._ui_names()))],
-            "track_row": {"x": 1123.0, "y": 81.0 + self._shift(), "w": 116.0, "h": 107.0},
+            "track_row": self._track_row(track_name),
+            "track_row_index": 0,
+            "header_rows": self._header_rows(),
             "main_row": self._main_row(),
             "loop_markers": {},
         }
@@ -517,11 +545,14 @@ class FakeTakeLaneUI(FakeUI):
         self.device_view = device
         return {"ok": True, "now": device}
 
-    def op_tl_scroll(self, track_name, occurrence, lines):
+    def op_tl_scroll(self, track_name, occurrence, lines, row=None):
         self.scroll += lines
         if self.scroll_range:
             self.scroll = max(self.scroll_range[0], min(self.scroll_range[1], self.scroll))
-        return {"ok": True, "scrolled": lines}
+        return {"ok": True, "scrolled": lines, "row": self._track_row(track_name)}
+
+    def op_tl_close_menu(self, track_name, occurrence):
+        return {"ok": True, "menu_closed": True}
 
     def _detail(self, kind, lane_index=None, clip_index=None, clip=None):
         """Song.View.detail_clip follows a selected clip, a main-lane or a take-lane one."""

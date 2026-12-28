@@ -88,6 +88,9 @@ WARP_MARKER_MIN_GAP = 1e-6
 STAGING_GAP_BEATS = 16.0
 # Live's arrangement range, in beats (Track.create_midi_clip's documented limit).
 MAX_ARRANGEMENT_TIME = 1576800.0
+# get_arrangement_info with include_contents ends a reply after the track that
+# brings it to this many clips, notes and take lanes.
+ARRANGEMENT_CONTENTS_PAGE = 4000
 # Live's fastest tempo; it bounds how many beats an unwarped region can span.
 MAX_TEMPO_BPM = 999.0
 # Automation reads: beats per sample_automation call (each costs a main-thread
@@ -665,7 +668,8 @@ class AbletonMCP(ControlSurface):
                 response["result"] = self._get_set_tracks(als_path)
             elif command_type == "get_arrangement_info":
                 track_index = params.get("track_index", -1)
-                response["result"] = self._get_arrangement_info(track_index)
+                response["result"] = self._get_arrangement_info(
+                    track_index, params.get("include_contents") is True, params.get("from_index", 0))
             elif command_type == "get_cue_points":
                 response["result"] = self._get_cue_points()
             elif command_type == "get_automation_parameter":
@@ -3822,14 +3826,24 @@ class AbletonMCP(ControlSurface):
     
     # Arrangement command handlers
 
-    def _get_arrangement_info(self, track_index):
-        """Get arrangement clips and transport for one or all tracks."""
+    def _get_arrangement_info(self, track_index, include_contents=False, from_index=0):
+        """Get arrangement clips and transport for one or all tracks.
+
+        With include_contents every MIDI clip also carries its "notes" (as
+        get_arrangement_clip_notes gives them) and every track its
+        "take_lanes" (as get_take_lanes gives them, or "take_lanes_error").
+        A command takes a tenth of a second or more to be answered however
+        little it reads, so reading a large Set clip by clip takes minutes.
+        A reply that would grow too long ends after a whole track and says in
+        "next_index" which from_index to ask for next (null at the end).
+        """
         try:
             transport = self._get_transport_info()
             tracks_data = []
+            items, next_index = 0, None
 
             if track_index == -1:
-                tracks = list(enumerate(self._song.tracks))
+                tracks = list(enumerate(self._song.tracks))[from_index:]
             else:
                 if track_index < 0 or track_index >= len(self._song.tracks):
                     raise IndexError("Track index out of range")
@@ -3839,6 +3853,9 @@ class AbletonMCP(ControlSurface):
                 is_group = bool(getattr(track, "is_foldable", False))
                 if is_group and track_index == -1:
                     continue
+                if items >= ARRANGEMENT_CONTENTS_PAGE:
+                    next_index = idx
+                    break
 
                 clips = []
                 if not is_group:
@@ -3857,11 +3874,32 @@ class AbletonMCP(ControlSurface):
                     "clip_count": len(clips),
                     "overridden_by_session": self._track_overridden_by_session(track),
                 })
+                if include_contents:
+                    items += self._add_track_contents(idx, tracks_data[-1])
 
-            return {"transport": transport, "tracks": tracks_data}
+            reply = {"transport": transport, "tracks": tracks_data}
+            if include_contents:
+                reply["next_index"] = next_index
+            return reply
         except Exception as e:
             self.log_message("Error getting arrangement info: " + str(e))
             raise
+
+    def _add_track_contents(self, track_index, row):
+        """Add the notes of a track's MIDI clips and its take lanes to its row; return how many items."""
+        items = 0
+        for clip in row["arrangement_clips"]:
+            items += 1
+            if clip.get("is_midi"):
+                clip["notes"] = self._get_arrangement_clip_notes(
+                    {"track_index": track_index, "clip_index": clip["index"]})["notes"]
+                items += len(clip["notes"])
+        try:
+            row["take_lanes"] = self._list_take_lanes({"track_index": track_index})["take_lanes"]
+            items += sum(1 + len(lane["clips"]) for lane in row["take_lanes"])
+        except Exception as e:
+            row["take_lanes_error"] = str(e)
+        return items
 
     def _get_cue_points(self):
         """Get all cue points."""
