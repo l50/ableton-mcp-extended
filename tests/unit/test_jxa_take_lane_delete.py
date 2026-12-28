@@ -27,27 +27,48 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 _PRELUDE = r"""
 var WORLD = JSON.parse(process.argv[2]);
-var LOG = {pressed: [], clicked: [], keys: [], events: [], warps: [], frontmost_set: 0, menu_opened: [], menu_rows: []};
+var LOG = {pressed: [], clicked: [], keys: [], events: [], warps: [], frontmost_set: 0, menu_opened: [], menu_rows: [], reads: 0};
 var STATE = {title: WORLD.title, popup: null, shown: WORLD.shown, device: WORLD.device,
              lastRow: null};
 function delay() {}
+// A property asked of an element list is ONE Apple Event and answers with a list; an element without
+// the property gives null. LOG.reads counts every event that reads the UI.
+var IN_BULK = false;
+var PROPS = ['name', 'role', 'description', 'value', 'position', 'size', 'enabled'];
+function bulk(fn, each) {
+  PROPS.forEach(function (prop) {
+    Object.defineProperty(fn, prop, {value: function () {
+      var before = LOG.reads;
+      IN_BULK = true;
+      var out = each(function (el) { var v = el[prop](); return v === undefined ? null : v; });
+      IN_BULK = false;
+      LOG.reads = before + 1;
+      if (WORLD.torn_reads && prop === 'value' && Array.isArray(out[0])) { WORLD.torn_reads--; out.pop(); }
+      return out;
+    }});
+  });
+  return fn;
+}
 function wrap(spec, parent) {
   var o = {spec: spec, parent: parent};
-  o.role = function () { return spec.role; };
+  o.role = function () { LOG.reads++; return spec.role; };
   o.subrole = function () { return spec.subrole || null; };
-  o.description = function () { return spec.description || ''; };
-  o.title = function () { return spec.title || ''; };
+  o.description = function () { LOG.reads++; return spec.description || ''; };
+  o.title = function () { LOG.reads++; return spec.title || ''; };
   o.name = function () {
+    LOG.reads++;
     if (spec.live === 'title') return STATE.title;
     return spec.name || '';
   };
   o.value = function () {
+    LOG.reads++;
     if (spec.live === 'shown') return STATE.shown ? 1 : 0;
+    if (!IN_BULK && spec.value_now !== undefined) return spec.value_now;  // changed since the bulk read
     return spec.value;
   };
-  o.position = function () { return spec.pos || null; };
-  o.size = function () { return spec.size || null; };
-  o.enabled = function () { return spec.enabled !== false; };
+  o.position = function () { LOG.reads++; return spec.pos || null; };
+  o.size = function () { LOG.reads++; return spec.size || null; };
+  o.enabled = function () { LOG.reads++; return spec.enabled !== false; };
   o.attributes = {byName: function (n) { return {value: function () { throw new Error("Can't get object."); }}; }};
   o.actions = {byName: function (n) { return {perform: function () {
     LOG.pressed.push(n + ':' + (spec.description || spec.name || spec.label));
@@ -65,12 +86,19 @@ function wrap(spec, parent) {
   // JXA hands back references by NAME where an element has one: siblings that share a name all
   // resolve to the first of them. el.uiElements[i] is the i-th child itself.
   o.uiElements = function () {
+    LOG.reads++;
     return o.kids.map(function (k) {
       var first = o.kids.filter(function (x) { return x.spec.name && x.spec.name === k.spec.name; })[0];
       return first || k;
     });
   };
   o.kids.forEach(function (k, i) { o.uiElements[i] = k; });
+  bulk(o.uiElements, function (get) { return o.kids.map(get); });
+  // list.uiElements.uiElements.<property>(): one event, a list per child
+  o.uiElements.uiElements = function () { throw new Error('not faked'); };
+  bulk(o.uiElements.uiElements, function (get) {
+    return o.kids.map(function (k) { return k.kids.map(get); });
+  });
   o.entireContents = function () {
     var out = [];
     (function walk(list) { list.forEach(function (c) { out.push(c); walk(c.kids); }); })(o.kids);
@@ -88,7 +116,7 @@ function popupWindow() {
 }
 function menuItems(list) {
   return list.map(function (item) { return {
-    name: function () { return item.name; },
+    name: function () { LOG.reads++; return item.name; },
     enabled: function () { return item.enabled !== false; },
     attributes: {byName: function (n) { return {value: function () {
       if (n === 'AXMenuItemMarkChar') return item.on ? '✓' : null; throw new Error("Can't get object."); }}; }},
@@ -113,7 +141,9 @@ var FAKE_PROC = {
   menuBars: [{menuBarItems: {byName: function (menu) {
     var list = menuFor(menu);
     if (!list) throw new Error("Can't get object.");
-    return {menus: [{menuItems: function () { return menuItems(list); }}]};
+    var items = menuItems(list), get = function () { LOG.reads++; return items; };
+    items.forEach(function (it, i) { get[i] = it; });
+    return {menus: [{menuItems: bulk(get, function (f) { return items.map(f); })}]};
   }}}]
 };
 var FAKE_SE = {
@@ -744,3 +774,81 @@ def test_same_named_lanes_open_the_menu_of_the_row_asked_for(position, y):
     reply = drive("tl_select_lane", w, **on("TL id", lane_position=position, lane_name="Lane"))
     assert reply["ok"] is True, reply
     assert reply["_log"]["menu_rows"] == [y]
+
+
+# ── how many reads a step makes ──────────────────────────────────
+
+
+def large_rows(tracks=25, lanes=120):
+    """A Set of ``tracks`` tracks whose second one shows ``lanes`` take lanes."""
+    rows = [track_row("Drums", -300), track_row("TL test", -48)]
+    rows += [lane_row(f"Take {i}", 60 + 65 * i) for i in range(lanes)]
+    rows += [track_row(f"Other {i}", 60 + 65 * lanes + 107 * i) for i in range(tracks - 2)]
+    return rows + [main_row()]
+
+
+@pytest.mark.parametrize(
+    "op,params",
+    [
+        ("tl_state", {}),
+        ("tl_show", {"on": True}),
+        ("tl_click", {"x": 600, "y": 300}),
+        ("tl_select_lane", {"lane_position": 3, "lane_name": "Take 3"}),
+        (
+            "tl_delete",
+            {
+                "kind": "lane",
+                "lane_position": 3,
+                "lane_name": "Take 3",
+                "expect_title": "Timeline, 34, selected on Take Lane Take 3 in TL test, Track 2 of 25",
+            },
+        ),
+        ("tl_scroll", {"lines": 3, "row": 1}),
+    ],
+)
+def test_the_number_of_reads_does_not_grow_with_the_set(op, params):
+    title = "Timeline, 34, selected on Take Lane Take 3 in TL test, Track 2 of 25"
+    small = drive(op, world(large_rows(3, 5), title=title), **on(**params))
+    large = drive(op, world(large_rows(40, 400), title=title), **on(**params))
+    assert small["ok"] is True and large["ok"] is True, (small, large)
+    assert large["_log"]["reads"] == small["_log"]["reads"] < 80
+
+
+def test_state_of_a_large_set_names_every_lane_and_its_own_row():
+    reply = drive("tl_state", world(large_rows(), shown=True), **on())
+    assert reply["lane_names"] == [f"Take {i}" for i in range(120)]
+    assert [r["y"] for r in reply["lane_rows"]] == [60 + 65 * i for i in range(120)]
+    assert reply["header_rows"] == 25 + 120 + 1 and reply["track_row_index"] == 1
+
+
+def test_header_rows_that_change_while_they_are_read_are_read_again():
+    reply = drive("tl_state", world(torn_reads=1), **on())
+    assert reply["ok"] is True and reply["lane_names"] == ["Keep", "Edit", "Empty"]
+    torn = drive("tl_state", world(torn_reads=2), **on())
+    assert torn["ok"] is False and "changed while they were read" in torn["error"]
+
+
+@pytest.mark.parametrize("op", ["tl_select_lane", "tl_delete"])
+def test_a_lane_header_is_read_again_by_itself_before_its_menu_is_opened(op):
+    w = world(title=LANE_TITLE)
+    lane = w["window"]["kids"][0]["kids"][1]["kids"][1]["kids"][4]
+    lane["kids"][0]["value_now"] = "Another"  # the row at that index is no longer the lane
+    reply = drive(
+        op, w, **on(kind="lane", lane_position=2, lane_name="Empty", expect_title=LANE_TITLE)
+    )
+    assert reply["ok"] is False and "now reads 'Another'" in reply["error"]
+    assert reply["_log"]["menu_opened"] == [] and reply["_log"]["clicked"] == []
+
+
+def test_scroll_answers_with_the_frame_of_the_watched_row():
+    reply = drive("tl_scroll", world(same_named_rows()), **on("TL id", lines=2, row=2))
+    assert reply["row"] == {"x": 1123, "y": 255, "w": 116, "h": 63}
+    assert drive("tl_scroll", world(), **on(lines=2))["row"] is None
+    w = world()
+    w["window"]["kids"][0]["kids"] = w["window"]["kids"][0]["kids"][:1]
+    assert drive("tl_scroll", w, **on(lines=2))["ok"] is False
+
+
+def test_close_menu_presses_escape_only_when_a_menu_is_open():
+    reply = drive("tl_close_menu", world(), **on())
+    assert reply["menu_closed"] is True and reply["_log"]["keys"] == []

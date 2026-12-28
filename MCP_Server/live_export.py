@@ -194,6 +194,10 @@ class UIScriptingError(ExportError):
 # ── request and plan ─────────────────────────────────────────────
 
 
+class UIScriptingTimeout(UIScriptingError):
+    """A UI scripting op did not answer in time. It may still have done part of its work."""
+
+
 @dataclass
 class ExportRequest:
     """Validated parameters for one export."""
@@ -954,7 +958,7 @@ class JXADriver:
         except FileNotFoundError:
             raise UIScriptingError("osascript not found: Live export needs macOS")
         except subprocess.TimeoutExpired:
-            raise UIScriptingError(f"UI scripting op '{op}' timed out after {self.timeout:.0f}s")
+            raise UIScriptingTimeout(f"UI scripting op '{op}' timed out after {self.timeout:.0f}s")
         stderr = (proc.stderr or "").strip()
         if proc.returncode != 0:
             raise UIScriptingError(_explain_osascript_error(stderr) or f"osascript exited {proc.returncode}")

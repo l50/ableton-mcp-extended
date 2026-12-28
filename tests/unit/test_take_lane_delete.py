@@ -449,7 +449,7 @@ def test_a_scroll_that_overshoots_is_corrected_from_what_the_last_step_measured(
     model, ui = setup(device_view=False, scroll=4, lanes_shown=True)
     original = ui.op_tl_scroll
 
-    def coarse(track_name, occurrence, lines):  # every line moves three times as far
+    def coarse(track_name, occurrence, lines, row=None):  # every line moves three times as far
         return original(track_name, occurrence, lines * 3)
 
     ui.op_tl_scroll = coarse
@@ -470,7 +470,7 @@ def test_a_scroll_position_within_one_wheel_line_of_the_original_counts_as_resto
     model, ui = setup(device_view=False, scroll=4, lanes_shown=True)
     original = ui.op_tl_scroll
 
-    def stiff(track_name, occurrence, lines):  # the way back stops one line short
+    def stiff(track_name, occurrence, lines, row=None):  # the way back stops one line short
         return original(track_name, occurrence, lines + 1 if ui.deleted and lines > 0 else lines)
 
     ui.op_tl_scroll = stiff
@@ -481,7 +481,10 @@ def test_a_scroll_position_within_one_wheel_line_of_the_original_counts_as_resto
 
 def test_a_lane_that_cannot_be_scrolled_into_view_stops_the_call():
     model, ui = setup(device_view=False, scroll=4, lanes_shown=True)
-    ui.op_tl_scroll = lambda track_name, occurrence, lines: {"ok": True}
+    ui.op_tl_scroll = lambda track_name, occurrence, lines, row=None: {
+        "ok": True,
+        "row": ui._track_row(track_name),
+    }
     result = delete_clip(model, ui, lane_no=2, clip_no=1)
     assert result["ok"] is False and "does not scroll" in result["error"]
     assert ui.clicks_at == [] and ui.deleted == []
@@ -492,7 +495,7 @@ def test_a_lane_that_keeps_moving_but_never_arrives_stops_the_call():
     original = ui.op_tl_scroll
     calls = []
 
-    def wobble(track_name, occurrence, lines):  # moves, but away from the lane every time
+    def wobble(track_name, occurrence, lines, row=None):  # moves, but away from the lane every time
         calls.append(lines)
         return original(track_name, occurrence, abs(lines))
 
@@ -507,9 +510,9 @@ def test_a_scroll_that_is_not_undone_fails_the_call():
     original = ui.op_tl_scroll
     state = {"moves": 0}
 
-    def forget_the_way_back(track_name, occurrence, lines):
+    def forget_the_way_back(track_name, occurrence, lines, row=None):
         state["moves"] += 1
-        return {"ok": True} if ui.deleted else original(track_name, occurrence, lines)
+        return original(track_name, occurrence, 0 if ui.deleted else lines)
 
     ui.op_tl_scroll = forget_the_way_back
     result = delete_clip(model, ui, lane_no=2, clip_no=1)
