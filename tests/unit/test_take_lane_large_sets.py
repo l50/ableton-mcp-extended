@@ -293,7 +293,21 @@ def test_a_first_read_of_many_slow_commands_is_given_up_part_way(page):
     result = run_timed(model, ui, seconds_per_read=2.0)
     untouched(result, model, before)
     assert "too large" in result["error"]
+    assert ("newer Remote Script is needed" in result["error"]) is (page is None)
     assert ui.ops() == [] and len(model.calls) <= 15
+
+
+@pytest.mark.parametrize("page,seconds_per_read", [(None, 5.0), (50, 20.0)])
+def test_only_a_set_read_clip_by_clip_is_refused_with_the_advice_to_update_the_script(
+    page, seconds_per_read
+):
+    tracks = [{**t, "main": []} for t in standard_tracks()]  # few enough commands to meet the deadline
+    model, ui = setup(tracks=tracks, page=page)
+    before = json.dumps(model.tracks)
+    result = run_timed(model, ui, {"tl_state": 5.0}, seconds_per_read=seconds_per_read)
+    untouched(result, model, before)
+    assert ui.ops() == ["ui_state", "tl_state"]
+    assert ("newer Remote Script is needed" in result["error"]) is (page is None)
 
 
 @pytest.mark.parametrize(
@@ -406,6 +420,38 @@ def test_a_delete_that_timed_out_and_removed_too_much_is_undone():
     result = delete_clip(model, ui)
     assert result["ok"] is False and result["undo"]["restored"] is True
     assert json.dumps(model.tracks) == before
+
+
+@pytest.mark.parametrize("undone", [True, False])
+def test_after_an_undo_that_timed_out_the_set_says_whether_it_was_undone(undone):
+    model, ui = setup(delete_does="also_main")
+    before = json.dumps(model.tracks)
+    tried = time_out_on(
+        ui, {"tl_undo"}, does=lambda op, params, original: undone and original(op, **params)
+    )
+    result = delete_clip(model, ui)
+    assert result["ok"] is False and result["undo"]["restored"] is undone
+    assert (json.dumps(model.tracks) == before) is undone
+    assert ("the Set is as before" in result["error"]) is undone
+    assert ("the Set is NOT as before" in result["error"]) is not undone
+    assert tried.count("tl_undo") == 1
+
+
+def test_a_set_that_cannot_be_read_after_the_undo_is_not_said_to_be_as_before():
+    model, ui = setup(delete_does="also_main")
+    send = model.send_command
+
+    def unreadable(name, params=None):
+        raise connection.AbletonTimeoutError("No data received")
+
+    def undo_then_silence(op, params, original):
+        model.send_command = unreadable
+
+    time_out_on(ui, {"tl_undo"}, does=undo_then_silence)
+    result = delete_clip(model, ui)
+    model.send_command = send
+    assert result["ok"] is False and result["undo"]["restored"] is False
+    assert "the Set is NOT as before" in result["error"]
 
 
 def test_the_driver_gives_up_on_a_step_sooner_than_the_export_driver(monkeypatch):

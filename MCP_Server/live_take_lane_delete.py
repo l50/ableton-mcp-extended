@@ -108,6 +108,10 @@ BY_HAND = (
     "Nothing was changed. Delete the item by hand in Live, or remove tracks and take lanes the Set no "
     "longer needs and try again"
 )
+ONE_BY_ONE = (
+    "The Remote Script in Live reads the clips one command at a time, which is slow in a large Set: "
+    + NEWER_SCRIPT
+)
 
 
 class TakeLaneDeleteError(Exception):
@@ -202,18 +206,20 @@ def _track_from_row(live: Any, row: dict[str, Any]) -> dict[str, Any]:
 class _TimedLive:
     """Passes commands on to Live until the time for the first read of the Set is up, then refuses."""
 
-    def __init__(self, live: Any, clock: Callable[[], float]):
-        self.live = live
-        self.clock = clock
-        self.deadline = clock() + MAX_SET_READ_SECONDS
+    def __init__(self, run: _Run):
+        self.run = run
+        self.deadline = run.clock() + MAX_SET_READ_SECONDS
 
     def send_command(self, name: str, params: dict[str, Any] | None = None) -> Any:
-        if self.clock() > self.deadline:
+        if self.run.clock() > self.deadline:
             raise Refused(
                 f"this Set is too large to delete from in reasonable time: its clips could not be read "
-                f"within {MAX_SET_READ_SECONDS:.1f} s. {BY_HAND}"
+                f"within {MAX_SET_READ_SECONDS:.1f} s. {self.run.advice}"
             )
-        return self.live.send_command(name, params)
+        reply = self.run.live.send_command(name, params)
+        if name == "get_arrangement_info" and "next_index" not in reply:
+            self.run.advice = f"{ONE_BY_ONE}. {BY_HAND}"
+        return reply
 
 
 def read_set(live: Any) -> dict[int, dict[str, Any]]:
@@ -1074,6 +1080,7 @@ class _Run:
         self.lanes_changed = False
         self.device_changed = False
         self.per_line: float | None = None  # pt the rows move per wheel line, once measured
+        self.advice = BY_HAND  # what a refusal of a Set that is too large tells the user to do
         self.title_before: str | None = None
         self.last_state: dict[str, Any] | None = None  # the UI state, when nothing was done since
         self.selection_touched = False
@@ -1353,21 +1360,25 @@ def _undo(run: _Run, before: dict[int, dict[str, Any]]) -> dict[str, Any]:
     """Press Live's Undo (only when its menu item names a delete) and prove the Set is as before.
 
     A lane that was given a temporary name comes back under it, so its own name is put back
-    before the Set is compared with how it was.
+    before the Set is compared with how it was. An undo that ran out of time may have been done, so
+    the Set decides then too; Undo is never pressed twice.
     """
     report: dict[str, Any] = {"attempted": True}
     try:
-        reply = run.call("tl_undo", expect="Delete")
-        report["menu_item"] = reply.get("clicked")
+        try:
+            reply = run.call("tl_undo", expect="Delete")
+            report["menu_item"] = reply.get("clicked")
+        except live_export.UIScriptingTimeout as e:
+            report["menu_item"] = f"unknown: {e}"
+            run.warnings.append(f"{e}: whether it undid the delete was read from the Set")
+        _restore_name(run)
+        state = read_set(run.live)
+        if not sets_equal(state, before):
+            run.sleep(SETTLE_POLL_SECONDS * 4)
+            state = read_set(run.live)
+        report["restored"] = sets_equal(state, before)
     except Exception as e:
         report.update({"restored": False, "error": str(e)})
-        return report
-    _restore_name(run)
-    state = read_set(run.live)
-    if not sets_equal(state, before):
-        run.sleep(SETTLE_POLL_SECONDS * 4)
-        state = read_set(run.live)
-    report["restored"] = sets_equal(state, before)
     return report
 
 
@@ -1855,7 +1866,7 @@ def _check_size(run: _Run, ui: dict[str, Any], set_seconds: float, state_seconds
             f"this Set is too large to delete from in reasonable time: reading its "
             f"{ui.get('header_rows')} track and take-lane headers once took {state_seconds:.1f} s and "
             f"reading its clips {set_seconds:.1f} s, so the delete would take about {estimate:.0f} s "
-            f"(the limit is {MAX_ESTIMATE_SECONDS:.0f} s). {BY_HAND}"
+            f"(the limit is {MAX_ESTIMATE_SECONDS:.0f} s). {run.advice}"
         )
 
 
@@ -1961,7 +1972,7 @@ def _delete(
         run.identity, run.rename = script_features(live)
         result["identity_available"] = run.identity
         began = clock()
-        before = read_set(_TimedLive(live, clock))
+        before = read_set(_TimedLive(run))
         set_seconds = clock() - began
         track_before = before.get(index)
         if track_before is None:
@@ -2123,7 +2134,7 @@ def _delete(
         else:
             result["error"] = (
                 f"this Set is too large, or Live is too busy, to delete from: it could not be read in "
-                f"time ({e}). {BY_HAND}"
+                f"time ({e}). {run.advice}"
             )
             result["refused"] = True
     except Exception as e:
