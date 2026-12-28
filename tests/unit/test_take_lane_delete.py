@@ -47,6 +47,7 @@ def setup(**ui_kw):
         rename_fails=ui_kw.pop("rename_fails", None),
         rename_undoable=ui_kw.pop("rename_undoable", False),
         list_lies=ui_kw.pop("list_lies", None),
+        page=ui_kw.pop("page", None),
     )
     return model, FakeTakeLaneUI(model, **ui_kw)
 
@@ -1101,13 +1102,13 @@ def test_small_helpers_cope_with_missing_data():
     assert tl.lane_view(None) == []
     assert tl._describe_main_change(None, []) == "it could not be read"
     assert tl._listing_reply(None) is None
-    class Empty(FakeSet):
-        def send_command(self, name, params=None):
-            out = super().send_command(name, params)
-            if name == "get_arrangement_info" and params["track_index"] == 0:
-                out["tracks"] = []
-            return out
-    assert tl.read_track(Empty(), 0) == {"name": None, "main": None, "lanes": None}
+    row = {"index": 0, "name": "Group", "take_lanes": None}
+    assert tl._track_from_row(FakeSet(), row) == {
+        "name": "Group",
+        "main": [],
+        "lanes": None,
+        "is_group": None,
+    }
 
 
 def test_a_title_the_time_parser_cannot_read_is_a_problem_not_a_crash():

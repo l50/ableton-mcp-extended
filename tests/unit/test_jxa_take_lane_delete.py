@@ -159,7 +159,15 @@ Object.assign($, {
   CGWarpMouseCursorPosition: function (pt) { LOG.warps.push([pt.x, pt.y]); },
   CGEventCreateScrollWheelEvent: function (a, unit, n, lines) { return {type: 'scroll', lines: lines}; },
   CGEventCreateMouseEvent: function (a, type, pt, b) { return {type: type, x: pt.x, y: pt.y}; },
+  CGEventCreateKeyboardEvent: function (a, code, down) { return {type: 'key', code: code, down: down}; },
+  CGEventSetFlags: function (ev, flags) { ev.flags = flags; },
   CGEventPost: function (tap, ev) {
+    if (ev.flags !== 0) throw new Error('an event was sent with the modifier keys that happen to be held');
+    delete ev.flags;
+    if (ev.type === 'key') {
+      if (ev.down) { LOG.keys.push('key:' + ev.code); if (ev.code === 53) STATE.popup = null; }
+      return;
+    }
     LOG.events.push(ev);
     if (ev.type === 'up' && WORLD.click_title) STATE.title = WORLD.click_title;
   },

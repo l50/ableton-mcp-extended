@@ -91,7 +91,7 @@ MAX_TIMEOUTS = 2
 # the whole Set SET_READS times, and the waits built into its steps come to about FIXED_SECONDS.
 STATE_READS = 14
 SET_READS = 4
-FIXED_SECONDS = 20.0
+FIXED_SECONDS = 30.0
 MAX_ESTIMATE_SECONDS = 120.0
 FOCUS_MENUS = {"arrangement": "Arrangement View", "session": "Session View"}
 
@@ -157,30 +157,32 @@ def lane_view(lanes: list[dict[str, Any]] | None) -> list[tuple]:
     return [(lane.get("name"), [_clip_key(c) for c in lane.get("clips") or []]) for lane in lanes]
 
 
-def read_track(live: Any, index: int) -> dict[str, Any]:
+def _track_from_row(live: Any, row: dict[str, Any]) -> dict[str, Any]:
     """One track as Live reports it now: its main lane in full, and its take lanes.
 
-    ``index`` is the Remote Script's 0-based track index. A MIDI clip of the main lane is
-    read with its notes. A track without take lanes (a group track, say) has ``lanes`` None.
+    ``row`` is its row of get_arrangement_info. A MIDI clip of the main lane is read with its
+    notes. A track without take lanes (a group track, say) has ``lanes`` None. What the row does
+    not carry (an older Remote Script) is asked for clip by clip.
     """
-    info = live.send_command("get_arrangement_info", {"track_index": index})
-    rows = [row for row in info.get("tracks") or [] if row.get("index") == index]
-    if not rows:
-        return {"name": None, "main": None, "lanes": None}
-    row = rows[0]
+    index = int(row["index"])
     main = []
     for position, clip in enumerate(row.get("arrangement_clips") or []):
         item = dict(clip)
-        if clip.get("is_midi"):
+        if clip.get("is_midi") and "notes" not in clip:
             reply = live.send_command(
                 "get_arrangement_clip_notes", {"track_index": index, "clip_index": position}
             )
             item["notes"] = reply.get("notes")
         main.append(item)
-    try:
-        lanes = live.send_command("get_take_lanes", {"track_index": index}).get("take_lanes")
-    except Exception as e:
-        lanes = {"unreadable": str(e)}
+    if "take_lanes" in row:
+        lanes = row["take_lanes"]
+    elif "take_lanes_error" in row:
+        lanes = {"unreadable": row["take_lanes_error"]}
+    else:
+        try:
+            lanes = live.send_command("get_take_lanes", {"track_index": index}).get("take_lanes")
+        except Exception as e:
+            lanes = {"unreadable": str(e)}
     return {
         "name": row.get("name"),
         "main": main,
@@ -190,10 +192,25 @@ def read_track(live: Any, index: int) -> dict[str, Any]:
 
 
 def read_set(live: Any) -> dict[int, dict[str, Any]]:
-    """Every track's main lane and take lanes, keyed by the Remote Script's 0-based index."""
-    info = live.send_command("get_arrangement_info", {"track_index": -1})
-    indices = [int(row["index"]) for row in info.get("tracks") or []]
-    return {index: read_track(live, index) for index in indices}
+    """Every track's main lane and take lanes, keyed by the Remote Script's 0-based index.
+
+    Live answers a command only on its next tick, so the notes and take lanes are asked for in one
+    command for the whole Set (in pages when it is large), not one command per clip and track.
+    """
+    tracks: dict[int, dict[str, Any]] = {}
+    start: Any = 0
+    while start is not None:
+        reply = live.send_command(
+            "get_arrangement_info",
+            {"track_index": -1, "include_contents": True, "from_index": start},
+        )
+        for row in reply.get("tracks") or []:
+            tracks[int(row["index"])] = _track_from_row(live, row)
+        following = reply.get("next_index")
+        if following is not None and following <= start:
+            raise TakeLaneDeleteError("the Set could not be read: Live repeats the same tracks")
+        start = following
+    return tracks
 
 
 def _canonical(value: Any) -> str:
@@ -585,9 +602,24 @@ function tlOpenMenu(p, cmd, row) {
 function tlCloseMenu(p, cmd) {
   if (!tlMenuWindowItems(p).length) return true;
   requireFront(p, cmd, 'Esc');
-  SE.keyCode(53);
+  ObjC.import('CoreGraphics');
+  tlPost($.CGEventCreateKeyboardEvent($(), 53, true));
+  tlPost($.CGEventCreateKeyboardEvent($(), 53, false));
   delay(0.4);
   return tlMenuWindowItems(p).length === 0;
+}
+// A new event takes over whatever modifier keys are down at that moment, and with one a click adds to the
+// selection and the wheel zooms or resizes tracks. Every event is sent as if no key were held.
+function tlPost(ev) {
+  $.CGEventSetFlags(ev, 0);
+  $.CGEventPost($.kCGHIDEventTap, ev);
+}
+function tlClickAt(x, y) {
+  var pt = $.CGPointMake(x, y);
+  tlPost($.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
+  delay(0.05);
+  tlPost($.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
+  delay(0.8);
 }
 function tlInside(frame, x, y, margin) {
   return !!frame && x >= frame.x + margin && x <= frame.x + frame.w - margin &&
@@ -629,7 +661,7 @@ function tlDispatch(cmd, p) {
     var px = fr.x + fr.w / 2, py = fr.y + fr.h / 2;
     $.CGWarpMouseCursorPosition($.CGPointMake(px, py));
     delay(0.2);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateScrollWheelEvent($(), $.kCGScrollEventUnitLine, 1, cmd.lines));
+    tlPost($.CGEventCreateScrollWheelEvent($(), $.kCGScrollEventUnitLine, 1, cmd.lines));
     delay(0.6);
     return {scrolled: cmd.lines, row: sh && cmd.row !== undefined ? tlFrame(sh.uiElements[cmd.row]) : null};
   }
@@ -646,11 +678,7 @@ function tlDispatch(cmd, p) {
       return {ok: false, error: 'the click point is on the pinned Main track, so nothing was clicked'};
     requireFront(p, cmd, 'the click');
     ObjC.import('CoreGraphics');
-    var pt = $.CGPointMake(cmd.x, cmd.y);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, pt, $.kCGMouseButtonLeft));
-    delay(0.05);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, pt, $.kCGMouseButtonLeft));
-    delay(0.8);
+    tlClickAt(cmd.x, cmd.y);
     return {clicked: [cmd.x, cmd.y]};
   }
   if (cmd.op === 'tl_select_lane') {
@@ -680,11 +708,7 @@ function tlDispatch(cmd, p) {
       return {ok: false, error: 'the track header click point (' + kx + ', ' + ky + ') is not inside the track headers, so nothing was clicked'};
     requireFront(p, cmd, 'the click');
     ObjC.import('CoreGraphics');
-    var kp = $.CGPointMake(kx, ky);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseDown, kp, $.kCGMouseButtonLeft));
-    delay(0.05);
-    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventLeftMouseUp, kp, $.kCGMouseButtonLeft));
-    delay(0.8);
+    tlClickAt(kx, ky);
     return {clicked: [kx, ky]};
   }
   if (cmd.op === 'tl_selection') {
@@ -820,10 +844,10 @@ HEADER_OFFSET_PT = 8.0
 LOOP_END_MARKER_OFFSET_PT = 12.0
 MIN_CLIP_WIDTH_PT = 10.0
 MAX_SCROLL_STEPS = 40
-# Until a wheel line has been measured, and for the measuring itself, steps stay this small.
-MAX_MEASURED_LINES = 3
 # The most lines one step scrolls once a line has been measured: a lane may be thousands of points away.
-MAX_SCROLL_LINES = 100
+MAX_SCROLL_LINES = 1000
+# The fewest: Live 12.4.17 moves the rows 10 pt a line, but 30 pt for one, two or three lines alike.
+MIN_SCROLL_LINES = 5
 SCROLL_TOLERANCE_PT = 3.0
 CLICK_MARGIN_PT = 4.0
 
@@ -1023,8 +1047,9 @@ class _Run:
         self.view_before: dict[str, Any] = {}
         self.lanes_changed = False
         self.device_changed = False
-        self.per_line: float | None = None
+        self.per_line: float | None = None  # pt the rows move per wheel line, once measured
         self.title_before: str | None = None
+        self.last_state: dict[str, Any] | None = None  # the UI state, when nothing was done since
         self.selection_touched = False
         self.identity = False  # the Remote Script can name the selected clip
         self.rename = False  # the Remote Script can rename a take lane
@@ -1380,11 +1405,10 @@ def _scroll_until_visible(
     """Scroll by mouse wheel until the row ``pick`` finds in ``ui`` is inside the editor.
 
     Which way a wheel line moves the rows and how far are measured, not assumed (see
-    _scroll_lines). ``call`` runs an op on the track the row belongs to. Between steps the rows are
+    _scroll_by). ``call`` runs an op on the track the row belongs to. Between steps the rows are
     moved by what one row moved; where they really are is read once more at the end, and the row
     must be inside the editor in that read. The scroll position is put back by _restore_view.
     """
-    per_line: float | None = None
     fresh = True
     for _ in range(MAX_SCROLL_STEPS):
         row, frame = pick(ui), _usable_frame(ui)
@@ -1400,28 +1424,13 @@ def _scroll_until_visible(
             need = top - row["y"] if row["y"] < top else bottom - row["y"]
         else:
             need = (frame["y"] + frame["h"] / 2) - (row["y"] + row["h"] / 2)
-        lines = _scroll_lines(need, per_line)
-        ui, moved = _scroll_step(run, ui, lines, call)
+        ui, moved = _scroll_by(run, ui, need, call)
         fresh = False
-        if abs(moved) < 1 and per_line is None:
-            # the first line went the way the view cannot move (it is at that end): try the other
-            lines = -lines
-            ui, moved = _scroll_step(run, ui, lines, call)
         if abs(moved) < 1:
             raise TakeLaneDeleteError(
                 f"the Arrangement does not scroll, so {what} cannot be brought into view"
             )
-        per_line = _measured_line(per_line, moved, lines)
-        run.per_line = per_line
     raise TakeLaneDeleteError(f"{what} could not be scrolled into view")
-
-
-def _measured_line(per_line: float | None, moved: float, lines: int) -> float:
-    """How far one wheel line moves the rows, after a step of ``lines`` moved them by ``moved``.
-
-    A long step may be cut short by the end of the Arrangement, so only a short one is measured.
-    """
-    return moved / lines if per_line is None or abs(lines) <= MAX_MEASURED_LINES else per_line
 
 
 def _bring_into_view(
@@ -1455,18 +1464,48 @@ def _bring_into_view(
     )
 
 
-def _scroll_lines(need: float, per_line: float | None) -> int:
-    """How many wheel lines to scroll to move rows by ``need`` pt, given what one line moved so far.
+def _scroll_by(
+    run: _Run, ui: dict[str, Any], need: float, call: Callable[..., dict[str, Any]]
+) -> tuple[dict[str, Any], float]:
+    """Scroll towards moving the rows by ``need`` pt; returns the state and how far they moved.
 
     Which way a positive line moves the rows, and how far a line goes, are not assumed: the first
-    step is one line, and the steps after it use what was measured, so a lane thousands of points
-    away takes a few long steps and not hundreds of short ones.
+    scroll is a short one, and every one after it uses what was measured, so a lane thousands of
+    points away takes a few long scrolls. A way shorter than MIN_SCROLL_LINES is made by going that
+    many lines back first, so that the scroll which ends at the place is long enough to be exact.
     """
-    if not per_line:
-        return 1
-    lines = round(need / per_line)
-    if lines == 0:
-        lines = 1 if need / per_line > 0 else -1
+    if run.per_line is None:
+        lines = MIN_SCROLL_LINES
+        ui, moved = _scroll_step(run, ui, lines, call)
+        if abs(moved) < 1:  # the view is at that end and cannot move that way: try the other
+            lines = -lines
+            ui, moved = _scroll_step(run, ui, lines, call)
+        _measure(run, moved, lines)
+        return ui, moved
+    lines, back = _scroll_lines(run.per_line, need), 0.0
+    if abs(lines) < MIN_SCROLL_LINES:
+        away = -MIN_SCROLL_LINES if lines > 0 else MIN_SCROLL_LINES
+        ui, back = _scroll_step(run, ui, away, call)
+        lines = _scroll_lines(run.per_line, lines * run.per_line - back)
+    ui, moved = _scroll_step(run, ui, lines, call)
+    _measure(run, moved, lines)
+    return ui, back + moved
+
+
+def _measure(run: _Run, moved: float, lines: int) -> None:
+    """Remember how far a wheel line moves the rows.
+
+    A scroll that ran into the end of the view moved them less far than its lines say, so the
+    longest line seen is the one to go by.
+    """
+    per_line = moved / lines
+    if abs(moved) >= 1 and (run.per_line is None or abs(per_line) > abs(run.per_line)):
+        run.per_line = per_line
+
+
+def _scroll_lines(per_line: float, need: float) -> int:
+    """The wheel lines that move the rows by ``need`` pt: at least one, at most MAX_SCROLL_LINES."""
+    lines = round(need / per_line) or (1 if need / per_line > 0 else -1)
     return max(-MAX_SCROLL_LINES, min(MAX_SCROLL_LINES, lines))
 
 
@@ -1479,7 +1518,6 @@ def _scroll_back(run: _Run) -> dict[str, Any]:
     """Scroll until the track's row is where it was found (to within a wheel line), and read the state."""
     anchor = run.view_before.get("anchor_y")
     now = run.call("tl_state")
-    per_line: float | None = run.per_line
     fresh = True
     for _ in range(MAX_SCROLL_STEPS):
         row = now.get("track_row")
@@ -1488,13 +1526,10 @@ def _scroll_back(run: _Run) -> dict[str, Any]:
                 break
             now, fresh = run.call("tl_state"), True
             continue
-        lines = _scroll_lines(anchor - row["y"], per_line)
-        now, moved = _scroll_step(run, now, lines, run.call)
+        now, moved = _scroll_by(run, now, anchor - row["y"], run.call)
         fresh = False
         if abs(moved) < 1:
             break
-        per_line = _measured_line(per_line, moved, lines)
-        run.per_line = per_line
     return now if fresh else run.call("tl_state")
 
 
@@ -1680,7 +1715,8 @@ def _restore_focus(run: _Run) -> None:
     before = run.focus_before.get("view")
     report: dict[str, Any] = {"before": before}
     try:
-        now = live_ui_state.read_ui_state(run.driver, run.armed_reader)["focus"]["view"]
+        run.last_state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+        now = run.last_state["focus"]["view"]
         report["after"] = now
         if now != before:
             item = FOCUS_MENUS.get(before)
@@ -1691,9 +1727,11 @@ def _restore_focus(run: _Run) -> None:
                     "only the Arrangement and Session views can be put back"
                 )
             else:
+                run.last_state = None
                 run.driver.call("menu", path=[live_ui_state.NAVIGATE_MENU, item])
                 run.steps.append({"op": "menu", "path": [live_ui_state.NAVIGATE_MENU, item]})
-                after = live_ui_state.read_ui_state(run.driver, run.armed_reader)["focus"]["view"]
+                run.last_state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+                after = run.last_state["focus"]["view"]
                 report["after"] = after
                 report["restored"] = after == before
                 if after != before:
@@ -1707,8 +1745,11 @@ def _restore_focus(run: _Run) -> None:
 
 
 def _selection_and_transport(run: _Run, transport_before: dict[str, Any]) -> dict[str, Any]:
-    """Clear a time selection if there is one and check the transport against how it was found."""
-    state = live_ui_state.read_ui_state(run.driver, run.armed_reader)
+    """Clear a time selection if there is one and check the transport against how it was found.
+
+    The state _restore_focus read last is used when it has one: nothing was done after that read.
+    """
+    state = run.last_state or live_ui_state.read_ui_state(run.driver, run.armed_reader)
     present = state["time_selection"]["present"]
     if present is True:
         return live_ui_state.finish_ui_tool(run.driver, transport_before, run.armed_reader)

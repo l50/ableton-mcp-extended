@@ -104,7 +104,9 @@ class FakeSet:
         rename_fails=None,
         rename_undoable=False,
         list_lies=None,
+        page=None,
     ):
+        self.page = page  # tracks per include_contents reply; None: a script without that option
         self.tracks = tracks if tracks is not None else standard_tracks()
         # What Song.View.detail_clip is: set by the UI when a clip is selected, never reset
         # (Live keeps the last selected clip when something else is selected).
@@ -152,6 +154,17 @@ class FakeSet:
         self.tracks = self.undo_stack.pop()
         self.changed(previous)
         return True
+
+    @staticmethod
+    def _lanes(track):
+        return [
+            {
+                "lane_index": a,
+                "name": ln["name"],
+                "clips": [dict(lane_clip(c), clip_index=b) for b, c in enumerate(ln["clips"])],
+            }
+            for a, ln in enumerate(track["lanes"])
+        ]
 
     def _view(self):
         if self._stale is not None and self._stale_reads > 0:
@@ -254,7 +267,19 @@ class FakeSet:
                         "clip_count": len(clips),
                     }
                 )
-            return {"transport": dict(self.transport), "tracks": rows}
+            reply = {"transport": dict(self.transport), "tracks": rows}
+            if self.page and params.get("include_contents"):
+                start = params["from_index"]
+                reply["tracks"] = rows = rows[start : start + self.page]
+                end = start + self.page
+                reply["next_index"] = end if end < len(view) else None
+                for row in rows:
+                    track = view[row["index"]]
+                    for info, clip in zip(row["arrangement_clips"], track["main"]):
+                        if clip["is_midi"]:
+                            info["notes"] = copy.deepcopy(clip["notes"])
+                    row["take_lanes"] = self._lanes(track)
+            return reply
         if name == "get_arrangement_clip_notes":
             clip = view[params["track_index"]]["main"][params["clip_index"]]
             return {
@@ -265,16 +290,7 @@ class FakeSet:
             i = params["track_index"]
             listing = {
                 "track_index": i,
-                "take_lanes": [
-                    {
-                        "lane_index": a,
-                        "name": ln["name"],
-                        "clips": [
-                            dict(lane_clip(c), clip_index=b) for b, c in enumerate(ln["clips"])
-                        ],
-                    }
-                    for a, ln in enumerate(view[i]["lanes"])
-                ],
+                "take_lanes": self._lanes(view[i]),
             }
             if self.list_lies and self.renames:
                 listing = self.list_lies(listing)

@@ -6,6 +6,7 @@ The socket, the accessibility driver and the clock are faked (see take_lane_fake
 import json
 import os
 import sys
+import types
 
 import pytest
 
@@ -129,10 +130,118 @@ def test_a_scroll_that_does_not_say_where_the_track_went_stops_the_call():
     assert ui.clicks_at == [] and ui.deleted == []
 
 
-def test_a_long_scroll_cut_short_does_not_change_what_a_line_measures():
-    assert tl._measured_line(None, 26.0, 1) == 26.0
-    assert tl._measured_line(26.0, 60.0, 3) == 20.0
-    assert tl._measured_line(26.0, 60.0, 50) == 26.0
+@pytest.mark.parametrize("lane_no", [1, 2, 7, 60, 119])
+def test_a_wheel_step_with_a_least_distance_still_puts_the_view_back(lane_no):
+    # Live 12.4.17: a line is 10 pt, but one or two lines move the rows by 30 as well
+    model, ui = setup(tracks=many_lanes())
+    points = {"y": 0.0}
+    ui._shift = lambda: -points["y"]
+
+    def scroll(track_name, occurrence, lines, row=None):
+        points["y"] += (1 if lines > 0 else -1) * max(30.0, abs(lines) * 10.0)
+        return {"ok": True, "row": ui._track_row(track_name)}
+
+    ui.op_tl_scroll = scroll
+    result = delete_clip(model, ui, lane_no=lane_no, clip_no=1)
+    assert result["ok"] is True, result.get("error")
+    assert abs(result["view"]["scroll_offset_pt"]) <= 6.0
+    assert ui.tl_ops().count("tl_scroll") <= 14
+
+
+class Wheel:
+    """The wheel of Live 12.4.17: 10 pt a line, never less than 30, and the view has two ends."""
+
+    def __init__(self, low=-1e6, high=1e6, sign=1):
+        self.y, self.low, self.high, self.sign, self.scrolls = 0.0, low, high, sign, 0
+
+    def state(self):
+        return {"track_row": {"y": self.y, "h": 20}, "track_row_index": 0}
+
+    def call(self, op, lines=0, row=None):
+        if op == "tl_scroll":
+            self.scrolls += 1
+            step = self.sign * (1 if lines > 0 else -1) * max(30.0, abs(lines) * 10.0)
+            self.y = max(self.low, min(self.high, self.y + step))
+            return {"row": {"y": self.y, "h": 20}}
+        return self.state()
+
+
+def scroll_back_to(anchor, wheel):
+    run = types.SimpleNamespace(per_line=None, view_before={"anchor_y": anchor}, call=wheel.call)
+    tl._scroll_back(run)
+    return wheel
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("anchor", [7, 10, 15, 16, 24, 29, 31, 45, 55, 215, 8150])
+def test_any_distance_is_reached_though_a_scroll_has_a_least_distance(anchor, sign):
+    for target in (anchor, -anchor):
+        wheel = scroll_back_to(float(target), Wheel(sign=sign))
+        assert abs(wheel.y - target) <= 6.0
+        assert wheel.scrolls <= 5
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("room", [0, 12, 30, 400])
+def test_the_ends_of_the_view_do_not_keep_the_way_back_going(room, sign):
+    # the place is at an end of the view, a little inside it, or cannot be reached any more
+    for target, limits in ((200.0, {"high": 200.0 + room}), (-200.0, {"low": -200.0 - room})):
+        wheel = scroll_back_to(target, Wheel(sign=sign, **limits))
+        assert abs(wheel.y - target) <= 6.0 and wheel.scrolls <= 8
+    wheel = scroll_back_to(500.0, Wheel(low=-room, high=100.0, sign=sign))
+    assert wheel.y == 100.0 and wheel.scrolls <= 8
+
+
+def test_a_scroll_cut_short_by_the_end_of_the_view_is_not_taken_as_the_length_of_a_line():
+    run = types.SimpleNamespace(per_line=None)
+    for moved, lines, per_line in ((20, 5, 4), (-500, -50, 10), (30, 400, 10), (0, 9, 10)):
+        tl._measure(run, moved, lines)
+        assert run.per_line == per_line
+
+
+def test_the_transport_check_does_not_use_a_state_read_before_the_view_was_changed():
+    model, ui = setup(focus_group="Session")
+    press = ui.op_menu
+    ui.op_menu = lambda path: {**press(path), "ok": False, "error": "no reply"}
+    ui.calls.clear()
+    delete_clip(model, ui)
+    ops = [c["op"] for c in ui.calls]
+    assert "ui_state" in ops[len(ops) - ops[::-1].index("menu") :]
+
+
+# ── reading the Set ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("page", [1, 2, 50])
+def test_the_set_read_in_bulk_is_the_set_read_command_by_command(page):
+    old, _ = setup(tracks=many_lanes(5))
+    new, _ = setup(tracks=many_lanes(5), page=page)
+    assert tl.read_set(new) == tl.read_set(old)
+    assert {name for name, _ in new.calls} == {"get_arrangement_info"}
+    assert len(new.calls) == max(1, 2 // page) and len(old.calls) > len(new.calls)
+
+
+@pytest.mark.parametrize("does", [None, "also_main", "wrong_clip"])
+def test_a_delete_with_the_bulk_read_proves_and_undoes_as_before(does):
+    model, ui = setup(page=1, delete_does=does)
+    before = json.dumps(model.tracks)
+    result = delete_clip(model, ui)
+    assert result["ok"] is (does is None), result.get("error")
+    assert does is None or (result["undo"]["restored"] and json.dumps(model.tracks) == before)
+    assert not {"get_arrangement_clip_notes"} & {name for name, _ in model.calls}
+
+
+def test_take_lanes_the_bulk_read_could_not_read_are_not_taken_for_none():
+    row = {"index": 0, "name": "A", "take_lanes_error": "gone"}
+    assert tl._track_from_row(None, row)["lanes"] == {"unreadable": "gone"}
+
+
+def test_a_set_whose_pages_do_not_move_on_is_an_error():
+    model, _ = setup(page=1)
+    send = model.send_command
+    model.send_command = lambda name, params=None: {**send(name, params), "next_index": 0}
+    with pytest.raises(tl.TakeLaneDeleteError, match="repeats"):
+        tl.read_set(model)
 
 
 # ── a Set that is too large ──────────────────────────────────────
