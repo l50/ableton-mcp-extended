@@ -212,8 +212,9 @@ def set_take_lane_clip_bounds(
     next clip are refused before any change. A new window that shares nothing
     with the old one makes the clip briefly span both, so it is refused if that
     span would overlap the next clip: go there in overlapping steps. For
-    unwarped audio, added seconds are checked at Live's fastest tempo. Markers, left edge and all other clips in the lane are read back;
-    a failed edit restores the old window and reports an error.
+    unwarped audio, added seconds are checked at Live's fastest tempo. Markers,
+    left edge and all other clips in the lane are read back; a failed edit
+    restores the old window and reports an error.
     """
     params = {
         "track_index": _index(track_index, "track_index"),
