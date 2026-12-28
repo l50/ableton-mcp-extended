@@ -223,7 +223,7 @@ _DELETE_REPLY = """
     message says so.
 
     Returns JSON: {ok, tool, track: {number, name}, lane: {number, name}, clip?, lane_position,
-    identity_available, estimate_seconds, selection_read_back (with identity for a clip), selection_identity?,
+    identity_available, selection_read_back (with identity for a clip), selection_identity?,
     temp_name? {temp, original, restored, note}, delete_sent, take_lanes_before,
     take_lanes_after, main_lane_unchanged, other_tracks_unchanged, undo?, view,
     item_selection, focus, selection_cleared, transport_unchanged, clean, warnings, steps,

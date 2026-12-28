@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from MCP_Server import live_export  # noqa: E402
+from MCP_Server import connection, live_export  # noqa: E402
 from MCP_Server import live_take_lane_delete as tl  # noqa: E402
 from tests.unit.take_lane_fakes import lane, midi_clip, standard_tracks  # noqa: E402
 from tests.unit.test_take_lane_delete import Clock, delete_clip, delete_lane, setup  # noqa: E402
@@ -166,8 +166,8 @@ class Wheel:
         return self.state()
 
 
-def scroll_back_to(anchor, wheel):
-    run = types.SimpleNamespace(per_line=None, view_before={"anchor_y": anchor}, call=wheel.call)
+def scroll_back_to(anchor, wheel, per_line=None):
+    run = types.SimpleNamespace(per_line=per_line, view_before={"anchor_y": anchor}, call=wheel.call)
     tl._scroll_back(run)
     return wheel
 
@@ -190,6 +190,19 @@ def test_the_ends_of_the_view_do_not_keep_the_way_back_going(room, sign):
         assert abs(wheel.y - target) <= 6.0 and wheel.scrolls <= 8
     wheel = scroll_back_to(500.0, Wheel(low=-room, high=100.0, sign=sign))
     assert wheel.y == 100.0 and wheel.scrolls <= 8
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("end", [1, -1])
+@pytest.mark.parametrize("room", [0, 10, 20])
+@pytest.mark.parametrize("away", [10, 14, 20, 30])
+def test_a_short_way_from_an_end_of_the_view_is_exact_once_a_line_is_measured(
+    away, room, end, sign
+):
+    limits = {"high": float(room)} if end > 0 else {"low": -float(room)}
+    wheel = scroll_back_to(-end * float(away), Wheel(sign=sign, **limits), per_line=10.0 * sign)
+    assert abs(wheel.y + end * away) <= 6.0
+    assert wheel.scrolls <= 6
 
 
 def test_a_scroll_cut_short_by_the_end_of_the_view_is_not_taken_as_the_length_of_a_line():
@@ -264,18 +277,62 @@ def test_a_set_whose_headers_read_too_slowly_is_refused_before_the_ui_is_touched
 
 
 def test_a_set_whose_clips_read_too_slowly_is_refused_before_the_ui_is_touched():
-    model, ui = setup()
+    model, ui = setup(page=50)
     before = json.dumps(model.tracks)
-    result = run_timed(model, ui, seconds_per_read=8.0)
+    result = run_timed(model, ui, {"tl_state": 1.0}, seconds_per_read=20.0)
     untouched(result, model, before)
     assert ui.ops() == ["ui_state", "tl_state"]
 
 
-def test_a_set_that_reads_quickly_is_not_refused_and_the_estimate_is_reported():
+@pytest.mark.parametrize("page", [None, 1])
+def test_a_first_read_of_many_slow_commands_is_given_up_part_way(page):
+    # 40 tracks at 2 s a command: 80 s or more, when the four reads of one delete must fit in 90 s
+    tracks = [{**standard_tracks()[0], "name": f"T{i}"} for i in range(39)]
+    model, ui = setup(tracks=standard_tracks()[:1] + tracks, page=page)
+    before = json.dumps(model.tracks)
+    result = run_timed(model, ui, seconds_per_read=2.0)
+    untouched(result, model, before)
+    assert "too large" in result["error"]
+    assert ui.ops() == [] and len(model.calls) <= 15
+
+
+@pytest.mark.parametrize(
+    "command,page",
+    [
+        ("get_detail_clip_identity", 50),
+        ("get_arrangement_info", 50),
+        ("get_arrangement_clip_notes", None),
+        ("get_take_lanes", None),
+    ],
+)
+def test_a_first_read_live_does_not_answer_is_refused(command, page):
+    model, ui = setup(page=page)
+    before, send = json.dumps(model.tracks), model.send_command
+
+    def send_command(name, params=None):
+        if name == command:
+            raise connection.AbletonTimeoutError("No data received")
+        return send(name, params)
+
+    model.send_command = send_command
+    result = delete_clip(model, ui)
+    untouched(result, model, before)
+    assert "too large" in result["error"] and ui.ops() == []
+
+
+def test_a_first_ui_state_read_that_times_out_is_refused():
+    model, ui = setup()
+    before = json.dumps(model.tracks)
+    tried = time_out_on(ui, {"ui_state"})
+    result = delete_clip(model, ui)
+    untouched(result, model, before)
+    assert "timed out after 20s" in result["error"] and tried == ["ui_state"]
+
+
+def test_a_set_that_reads_quickly_is_not_refused():
     model, ui = setup()
     result = run_timed(model, ui, {"tl_state": 1.0})
     assert result["ok"] is True, result.get("error")
-    assert result["estimate_seconds"] == tl.FIXED_SECONDS + tl.STATE_READS
 
 
 def test_headers_that_cannot_be_read_in_time_are_refused_after_one_try():

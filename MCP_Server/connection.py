@@ -95,6 +95,10 @@ class AbletonError(Exception):
     """A command could not be delivered to Live or Live reported a failure."""
 
 
+class AbletonTimeoutError(AbletonError):
+    """Live did not answer a command in time."""
+
+
 class LiveCommandError(AbletonError):
     """Live received the command and answered with an error status."""
 
@@ -148,9 +152,11 @@ class AbletonConnection:
             while True:
                 try:
                     chunk = sock.recv(buffer_size)
-                except TimeoutError:
+                except TimeoutError as e:
                     logger.warning("Socket timeout during chunked receive")
-                    break
+                    raise AbletonTimeoutError(
+                        "Incomplete JSON response received" if chunks else "No data received"
+                    ) from e
                 except ConnectionError as e:
                     logger.error("Socket connection error during receive: %s", e)
                     raise
@@ -170,9 +176,7 @@ class AbletonConnection:
             logger.error("Error during receive: %s", e)
             raise
 
-        # Timed out or the peer closed the socket mid-response.
-        if not chunks:
-            raise AbletonError("No data received")
+        # The peer closed the socket mid-response.
         data = b"".join(chunks)
         logger.info("Returning data after receive completion (%d bytes)", len(data))
         try:
@@ -230,7 +234,11 @@ class AbletonConnection:
             except TimeoutError as e:
                 logger.error("Socket timeout while waiting for response from Ableton")
                 self.sock = None
-                raise AbletonError("Timeout waiting for Ableton response") from e
+                raise AbletonTimeoutError("Timeout waiting for Ableton response") from e
+            except AbletonTimeoutError as e:
+                logger.error("Ableton did not answer in time: %s", e)
+                self.sock = None
+                raise AbletonTimeoutError(f"Communication error with Ableton: {e}") from e
             except ConnectionError as e:
                 logger.error("Socket connection error: %s", e)
                 self.sock = None

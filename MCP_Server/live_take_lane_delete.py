@@ -51,7 +51,13 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from MCP_Server import live_export, live_time_edit, live_ui_state, remote_script_compat
+from MCP_Server import (
+    connection,
+    live_export,
+    live_time_edit,
+    live_ui_state,
+    remote_script_compat,
+)
 from MCP_Server.live_track_delay import resolve_track
 
 CLIP = "clip"
@@ -93,6 +99,8 @@ STATE_READS = 14
 SET_READS = 4
 FIXED_SECONDS = 30.0
 MAX_ESTIMATE_SECONDS = 120.0
+# A first read of the Set that takes longer than this is over the estimate whatever the headers take.
+MAX_SET_READ_SECONDS = (MAX_ESTIMATE_SECONDS - FIXED_SECONDS) / SET_READS
 FOCUS_MENUS = {"arrangement": "Arrangement View", "session": "Session View"}
 
 
@@ -126,8 +134,6 @@ def _number(value: Any, field: str) -> int:
 
 
 def _default_live() -> Any:
-    from MCP_Server import connection
-
     return connection.get_ableton_connection()
 
 
@@ -181,6 +187,8 @@ def _track_from_row(live: Any, row: dict[str, Any]) -> dict[str, Any]:
     else:
         try:
             lanes = live.send_command("get_take_lanes", {"track_index": index}).get("take_lanes")
+        except (Refused, connection.AbletonTimeoutError):
+            raise
         except Exception as e:
             lanes = {"unreadable": str(e)}
     return {
@@ -189,6 +197,23 @@ def _track_from_row(live: Any, row: dict[str, Any]) -> dict[str, Any]:
         "lanes": lanes,
         "is_group": row.get("is_group_track"),
     }
+
+
+class _TimedLive:
+    """Passes commands on to Live until the time for the first read of the Set is up, then refuses."""
+
+    def __init__(self, live: Any, clock: Callable[[], float]):
+        self.live = live
+        self.clock = clock
+        self.deadline = clock() + MAX_SET_READ_SECONDS
+
+    def send_command(self, name: str, params: dict[str, Any] | None = None) -> Any:
+        if self.clock() > self.deadline:
+            raise Refused(
+                f"this Set is too large to delete from in reasonable time: its clips could not be read "
+                f"within {MAX_SET_READ_SECONDS:.1f} s. {BY_HAND}"
+            )
+        return self.live.send_command(name, params)
 
 
 def read_set(live: Any) -> dict[int, dict[str, Any]]:
@@ -608,8 +633,9 @@ function tlCloseMenu(p, cmd) {
   delay(0.4);
   return tlMenuWindowItems(p).length === 0;
 }
-// A new event takes over whatever modifier keys are down at that moment, and with one a click adds to the
-// selection and the wheel zooms or resizes tracks. Every event is sent as if no key were held.
+// Every event this tool posts goes through here with no modifier flags: a new event takes over the modifier
+// keys macOS reports as held, and with one a wheel event does not scroll the Arrangement, so a
+// lane off screen is never reached, and a click adds to the selection.
 function tlPost(ev) {
   $.CGEventSetFlags(ev, 0);
   $.CGEventPost($.kCGHIDEventTap, ev);
@@ -1496,8 +1522,11 @@ def _measure(run: _Run, moved: float, lines: int) -> None:
     """Remember how far a wheel line moves the rows.
 
     A scroll that ran into the end of the view moved them less far than its lines say, so the
-    longest line seen is the one to go by.
+    longest line seen is the one to go by. One of fewer than MIN_SCROLL_LINES moves them further
+    than its lines say, so it tells nothing.
     """
+    if abs(lines) < MIN_SCROLL_LINES:
+        return
     per_line = moved / lines
     if abs(moved) >= 1 and (run.per_line is None or abs(per_line) > abs(run.per_line)):
         run.per_line = per_line
@@ -1821,7 +1850,6 @@ def _check_size(run: _Run, ui: dict[str, Any], set_seconds: float, state_seconds
     Both reads change nothing, so a refusal here leaves Live untouched.
     """
     estimate = FIXED_SECONDS + SET_READS * set_seconds + STATE_READS * state_seconds
-    run.result["estimate_seconds"] = round(estimate, 1)
     if estimate > MAX_ESTIMATE_SECONDS:
         raise Refused(
             f"this Set is too large to delete from in reasonable time: reading its "
@@ -1834,13 +1862,7 @@ def _check_size(run: _Run, ui: dict[str, Any], set_seconds: float, state_seconds
 def _first_state(run: _Run, set_seconds: float) -> dict[str, Any]:
     """The first read of the header rows, timed: nothing in Live's UI has been touched yet."""
     began = run.clock()
-    try:
-        ui = run.call("tl_state")
-    except live_export.UIScriptingTimeout as e:
-        raise Refused(
-            f"this Set is too large, or Live is too busy, to delete from: its track and take-lane "
-            f"headers could not be read in time ({e}). {BY_HAND}"
-        ) from e
+    ui = run.call("tl_state")
     _check_size(run, ui, set_seconds, run.clock() - began)
     return ui
 
@@ -1901,6 +1923,14 @@ def _selection_why(
     return why
 
 
+def _unexpected(result: dict[str, Any], e: Exception) -> str:
+    return f"{type(e).__name__}: {e}" + (
+        ". The delete had already been sent: list_take_lanes shows what Live holds now"
+        if result.get("delete_sent")
+        else ""
+    )
+
+
 def _delete(
     tool: str,
     kind: str,
@@ -1931,7 +1961,7 @@ def _delete(
         run.identity, run.rename = script_features(live)
         result["identity_available"] = run.identity
         began = clock()
-        before = read_set(live)
+        before = read_set(_TimedLive(live, clock))
         set_seconds = clock() - began
         track_before = before.get(index)
         if track_before is None:
@@ -2087,12 +2117,17 @@ def _delete(
         result["error"] = str(e)
         if isinstance(e, Refused):
             result["refused"] = True
+    except (live_export.UIScriptingTimeout, connection.AbletonTimeoutError) as e:
+        if started:
+            result["error"] = _unexpected(result, e)
+        else:
+            result["error"] = (
+                f"this Set is too large, or Live is too busy, to delete from: it could not be read in "
+                f"time ({e}). {BY_HAND}"
+            )
+            result["refused"] = True
     except Exception as e:
-        result["error"] = f"{type(e).__name__}: {e}" + (
-            ". The delete had already been sent: list_take_lanes shows what Live holds now"
-            if result.get("delete_sent")
-            else ""
-        )
+        result["error"] = _unexpected(result, e)
     finally:
         _restore_name_after(run)
         _finish(run, transport_before, started)

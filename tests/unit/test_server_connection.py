@@ -233,6 +233,19 @@ class TestSendCommand:
             conn.send_command("get_session_info")
         assert conn.sock is None
 
+    @pytest.mark.parametrize("chunks,timed_out", [
+        ([socket.timeout()], True),
+        ([b'{"partial": ', socket.timeout()], True),
+        ([b'{"partial": ', b""], False),
+        ([b""], False),
+    ])
+    def test_a_reply_that_does_not_come_in_time_is_told_from_a_closed_socket(self, chunks, timed_out):
+        conn = _conn(sock=_FakeSocket(chunks))
+        with pytest.raises(connection.AbletonError) as caught:
+            conn.send_command("get_session_info")
+        assert isinstance(caught.value, connection.AbletonTimeoutError) is timed_out
+        assert conn.sock is None
+
     def test_invalid_json_is_wrapped(self):
         conn = _conn(sock=_FakeSocket())
         with patch.object(conn, "receive_full_response", return_value=b"{not json"):
