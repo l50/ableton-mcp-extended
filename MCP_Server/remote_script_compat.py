@@ -333,7 +333,6 @@ LEGACY_STEPS: tuple[tuple[str | None, tuple[str, ...]], ...] = (
     ),
     (None, ("back_to_arrangement",)),
     (None, ("insert_take_lane", "create_take_lane_audio_clip")),
-    (None, ("set_take_lane_clip_bounds",)),
 )
 
 # Probe parameters that keep each read small; anything else gets none.

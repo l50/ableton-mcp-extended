@@ -4547,6 +4547,32 @@ class AbletonMCP(ControlSurface):
         return {"track_index": params["track_index"], "lane_index": index,
                "clip": self._take_lane_clip_info(clip, matches[0])}
 
+    @staticmethod
+    def _shared_range(old, new):
+        """The (start, end) two windows' loop ranges have in common, or None."""
+        start = max(old["loop_start"], new["loop_start"])
+        end = min(old["loop_end"], new["loop_end"])
+        return (start, end) if end - start > CLIP_TIME_TOLERANCE else None
+
+    def _slide_window(self, clip, window):
+        """Apply a window without the clip outgrowing the longer of the old and new ones.
+
+        A step generator. _apply_windows widens before it narrows, so a window that
+        slides goes through the part both windows share. Windows that share nothing
+        briefly span both.
+        """
+        current = {"loop_start": clip.loop_start, "loop_end": clip.loop_end}
+        shared = self._shared_range(current, window)
+        if shared and shared not in ((current["loop_start"], current["loop_end"]),
+                                     (window["loop_start"], window["loop_end"])):
+            start, end = shared
+            for step in self._apply_windows([(clip, {
+                    "loop_start": start, "loop_end": end,
+                    "start_marker": start, "end_marker": end})]):
+                yield step
+        for step in self._apply_windows([(clip, window)]):
+            yield step
+
     def _set_take_lane_clip_bounds(self, params):
         """Edit a take's window, checking safety before writes and after Live ticks."""
         track = self._creation_take_lane_track(params)
@@ -4576,38 +4602,39 @@ class AbletonMCP(ControlSurface):
         if clip.is_audio_clip and start < 0:
             raise ValueError("Audio start_marker must not be negative")
         left, old_right = clip.start_time, clip.end_time
-        # Song.tempo is the playhead tempo, which may differ from this clip's.
-        # Estimate from the clip itself; tempo automation can change the ratio
-        # over the new window, so reserve space at Live's fastest tempo below.
         comparable = self._length_comparable(before)
-        beats_per_unit = (1.0 if comparable else before["length"] /
-                          (before["end_marker"] - before["start_marker"]))
-        reserved_beats_per_unit = (1.0 if comparable else
-                                   max(beats_per_unit, MAX_TEMPO_BPM / 60.0))
         window = {"start_marker": start, "end_marker": end,
                   "loop_start": before["loop_start"] if before["looping"] else start,
                   "loop_end": before["loop_end"] if before["looping"] else end}
-        right = old_right if before["looping"] else left + (end - start) * beats_per_unit
-        # _apply_windows widens ends before moving starts. Include that temporary
-        # extent: even one tick of overlap can make Live cut the neighbouring take.
-        widest_right = old_right if before["looping"] else max(
-            right, left + (max(end, before["loop_end"], before["end_marker"])
-                           - min(start, before["loop_start"], before["start_marker"]))
-            * reserved_beats_per_unit)
-        if widest_right >= MAX_ARRANGEMENT_TIME:
-            raise ValueError("The new window would end outside the song")
-        for other in clips:
-            if other != clip and other.start_time >= left and widest_right > old_right:
-                if widest_right > other.start_time:
-                    raise ValueError("The new or intermediate window would overlap the next "
-                                     "clip in this take lane")
+        old_span = before["loop_end"] - before["loop_start"]
+        new_span = window["loop_end"] - window["loop_start"]
+        spans = [(new_span, "")]
+        if self._shared_range(before, window) is None:
+            spans.append((max(before["loop_end"], window["loop_end"])
+                          - min(before["loop_start"], window["loop_start"]),
+                          " while the clip moves there, because the old and new windows do not "
+                          "overlap; go there in two or more overlapping steps, or use a lane of "
+                          "its own"))
+        # The present span keeps its place in the song, so only added clip time moves the
+        # right edge. Tempo automation there is unknown: allow for Live's fastest tempo.
+        beats_per_unit = 1.0 if comparable else MAX_TEMPO_BPM / 60.0
+        for span, reason in spans:
+            if span <= old_span:
+                continue
+            right = old_right + (span - old_span) * beats_per_unit
+            if right >= MAX_ARRANGEMENT_TIME:
+                raise ValueError("The new window would end outside the song" + reason)
+            if any(other != clip and other.start_time >= left
+                   and round(right - other.start_time, 6) > 0 for other in clips):
+                raise ValueError("The new window would overlap the next clip in this take lane"
+                                 + reason)
         others = [(other, self._clip_snapshot(other), other.start_time)
                   for other in clips if other != clip]
         expected = dict(before, **window)
-        expected["length"] = right - left
+        expected["length"] = before["length"] + new_span - old_span
         keys = sorted(key for key in expected if key != "length" or comparable)
         try:
-            for step in self._apply_windows([(clip, window)]):
+            for step in self._slide_window(clip, window):
                 yield step
             after_clips = list(lane.arrangement_clips)
             wrong = self._snapshot_mismatches(expected, self._clip_snapshot(clip), keys)
@@ -4625,7 +4652,8 @@ class AbletonMCP(ControlSurface):
                 raise RuntimeError("read-back failed: " + "; ".join(wrong))
         except Exception as error:
             try:
-                for step in self._apply_windows([(clip, before)]):
+                yield
+                for step in self._slide_window(clip, before):
                     yield step
                 restored = self._snapshot_mismatches(before, self._clip_snapshot(clip), keys)
                 if restored or abs(clip.start_time - left) > CLIP_TIME_TOLERANCE:

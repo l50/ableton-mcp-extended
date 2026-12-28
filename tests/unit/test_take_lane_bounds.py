@@ -16,7 +16,7 @@ def target(request):
     clip = LiveClip("Target", start_time=16., length=8., midi=kind == "midi",
                     warping=kind != "unwarped",
                     loop=(2., 6.) if kind == "unwarped" else (2., 10.))
-    neighbour = LiveClip("Neighbour", start_time=200., length=4.)
+    neighbour = LiveClip("Neighbour", start_time=24., length=4.)
     main, other_lane = LiveClip("Main"), LiveClip("Other lane")
     lane = Lane("Edit", [clip, neighbour])
     track = SimpleNamespace(name="Scratch", take_lanes=[lane, Lane("Keep", [other_lane])],
@@ -39,6 +39,8 @@ def command(target, **changes):
 @pytest.mark.parametrize("marker,delta", [("start_marker", 1.), ("start_marker", -1.),
                                         ("end_marker", -1.), ("end_marker", 1.)])
 def test_narrow_and_widen_both_ends(target, marker, delta):
+    if (delta > 0) == (marker == "end_marker"):
+        target.neighbour.start_time = 41.
     before = {key: getattr(target.clip, key) for key in ("start_marker", "end_marker",
                                                        "loop_start", "loop_end")}
     bystanders = copy.deepcopy([c.__dict__ for c in (target.main, target.other_lane, target.neighbour)])
@@ -73,6 +75,7 @@ def test_invalid_request_has_no_writes(target, changes):
 
 
 def test_negative_start_only_allowed_for_midi(target):
+    target.neighbour.start_time = 27.
     reply = command(target, start_marker=-1.)
     assert reply["status"] == ("success" if target.kind == "midi" else "error"), reply
 
@@ -101,17 +104,96 @@ def test_overlapping_window_refused_in_song_beats(target):
     assert [c.__dict__ for c in target.lane.arrangement_clips] == before
 
 
-def test_intermediate_overlap_also_refused(target):
-    target.neighbour.start_time = 25.
-    result = command(target, start_marker=4., end_marker=8. if target.kind == "unwarped" else 12.)
+def record_right_edges(target):
+    """Collect the clip's right edge after every Live tick."""
+    edges, schedule = [], target.script.schedule_message
+
+    def tick(delay, step):
+        def observed():
+            edges.append(target.clip.end_time)
+            step()
+        schedule(delay, observed)
+
+    target.script.schedule_message = tick
+    return edges
+
+
+def markers(target, start, end):
+    """A window given in beats from the source start, in the clip's own units."""
+    units = 0.5 if target.kind == "unwarped" else 1.
+    return {"start_marker": 2. + (start - 2.) * units, "end_marker": 2. + (end - 2.) * units}
+
+
+@pytest.mark.parametrize("old,new", [((2., 10.), (4., 12.)), ((4., 12.), (2., 10.)),
+                                     ((2., 10.), (9., 15.))])
+def test_sliding_to_an_overlapping_window_never_passes_the_old_right_edge(target, old, new):
+    placed = markers(target, *old)
+    target.clip.end_marker = target.clip.loop_end = placed["end_marker"]
+    target.clip.start_marker = target.clip.loop_start = placed["start_marker"]
+    target.clip.commit()
+    edges = record_right_edges(target)
+    window = markers(target, *new)
+    result = command(target, **window)
+    assert result["status"] == "success", result
+    assert {key: result["result"]["clip"][key] for key in window} == window
+    assert result["result"]["clip"]["end"] == 16. + new[1] - new[0]
+    assert max(edges) <= 24.
+
+
+def test_failed_slide_rolls_back_without_passing_the_old_right_edge(target):
+    edges = record_right_edges(target)
+    before = copy.deepcopy(target.clip.__dict__)
+    snapshot, reads = target.script._clip_snapshot, []
+
+    def misread_once(clip):
+        snap = snapshot(clip)
+        if clip is target.clip:
+            reads.append(clip)
+            if len(reads) == 2:
+                snap["name"] = "Changed"
+        return snap
+
+    target.script._clip_snapshot = misread_once
+    result = command(target, **markers(target, 4., 12.))
     assert result["status"] == "error", result
-    assert "intermediate" in result["message"]
+    assert "old markers and loop range restored" in result["message"]
+    assert target.clip.__dict__ == before
+    assert max(edges) <= 24.
+
+
+def test_disjoint_window_refused_when_the_temporary_span_reaches_the_neighbour(target):
+    before = copy.deepcopy([c.__dict__ for c in target.lane.arrangement_clips])
+    result = command(target, **markers(target, 12., 20.))
+    assert result["status"] == "error", result
+    assert "two or more overlapping steps" in result["message"]
+    assert "lane of its own" in result["message"]
+    assert [c.__dict__ for c in target.lane.arrangement_clips] == before
+    for step in ((7., 15.), (12., 20.)):
+        assert command(target, **markers(target, *step))["status"] == "success"
+    assert target.clip.end_time == 24.
+
+
+def test_disjoint_window_is_allowed_with_room(target):
+    target.neighbour.start_time = 200.
+    window = markers(target, 12., 20.)
+    result = command(target, **window)
+    assert result["status"] == "success", result
+    assert {key: result["result"]["clip"][key] for key in window} == window
+    assert result["result"]["clip"]["end"] == 24.
 
 
 def test_touching_neighbour_is_allowed(target):
-    # For unwarped audio the safety bound reserves 5 seconds at 999 BPM.
-    target.neighbour.start_time = 99.25 if target.kind == "unwarped" else 26.
+    # One added second of unwarped audio spans 16.65 beats at Live's fastest tempo, 999 BPM.
+    target.neighbour.start_time = 40.65 if target.kind == "unwarped" else 26.
     assert command(target, end_marker=7. if target.kind == "unwarped" else 12.)["status"] == "success"
+
+
+@pytest.mark.parametrize("marker,delta", [("start_marker", 1.), ("end_marker", -1.)])
+def test_narrowing_at_the_song_end_is_allowed(target, marker, delta):
+    target.clip.start_time = 1576800. - 8.
+    target.lane.arrangement_clips.remove(target.neighbour)
+    result = command(target, **{marker: getattr(target.clip, marker) + delta})
+    assert result["status"] == "success", result
 
 
 @pytest.mark.parametrize("target", ["unwarped"], indirect=True)
@@ -120,6 +202,7 @@ def test_playhead_tempo_does_not_control_clip_length_readback(target):
     # playhead is in a 60 BPM section. Five seconds must read back as ten
     # beats at this clip, independently of the playhead's tempo.
     target.script._song.tempo = 60.
+    target.neighbour.start_time = 41.
     result = command(target, end_marker=7.)
     assert result["status"] == "success", result
     assert result["result"]["clip"]["end"] == 26.
@@ -130,9 +213,9 @@ def test_playhead_tempo_does_not_control_clip_length_readback(target):
 def test_unwarped_overlap_reserves_fastest_tempo_despite_slow_playhead(target):
     target.script._song.tempo = 60.
     # Neither 60 BPM at the playhead nor 120 BPM over the present window
-    # predicts a collision at beat 80. But later tempo automation may play
-    # five seconds at 999 BPM, extending the right edge to beat 99.25.
-    target.neighbour.start_time = 80.
+    # predicts a collision at beat 40. But tempo automation may play the
+    # added second at 999 BPM, extending the right edge to beat 40.65.
+    target.neighbour.start_time = 40.
     before = copy.deepcopy([c.__dict__ for c in target.lane.arrangement_clips])
     result = command(target, end_marker=7.)
     assert result["status"] == "error", result
@@ -153,6 +236,7 @@ def test_unwarped_length_can_follow_tempo_automation_over_new_window(target):
             return super().end_time
 
     target.clip.__class__ = TempoMappedClip
+    target.neighbour.start_time = 41.
     result = command(target, end_marker=7.)
     assert result["status"] == "success", result
     assert result["result"]["clip"]["end"] == 28.

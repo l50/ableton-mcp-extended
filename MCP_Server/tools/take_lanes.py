@@ -208,9 +208,11 @@ def set_take_lane_clip_bounds(
     list_take_lanes format and previous holding the old markers and loop range.
 
     Bad indices, no markers, a nonfinite or inverted window, a negative audio
-    start, Arrangement recording, and a window that would overlap the next
-    clip (including during Live's intermediate edits) are refused before any
-    change. Markers, left edge and all other clips in the lane are read back;
+    start, Arrangement recording, and a longer window that would overlap the
+    next clip are refused before any change. A new window that shares nothing
+    with the old one makes the clip briefly span both, so it is refused if that
+    span would overlap the next clip: go there in overlapping steps. For
+    unwarped audio, added seconds are checked at Live's fastest tempo. Markers, left edge and all other clips in the lane are read back;
     a failed edit restores the old window and reports an error.
     """
     params = {
