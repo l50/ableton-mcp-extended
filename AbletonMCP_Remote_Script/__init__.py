@@ -49,7 +49,7 @@ MAIN_THREAD_COMMANDS = (
     "set_track_mute", "set_track_solo", "set_track_arm",
     "set_track_input", "set_track_monitoring", "set_tracks_state",
     "sample_automation",
-    "insert_take_lane", "create_take_lane_audio_clip",
+    "insert_take_lane", "create_take_lane_audio_clip", "set_take_lane_clip_bounds",
     "set_take_lane_name", "comp_take_lane_region",
     "load_set_track",
     "back_to_arrangement",
@@ -544,6 +544,10 @@ class AbletonMCP(ControlSurface):
                             result = self._insert_take_lane(params)
                         elif command_type == "create_take_lane_audio_clip":
                             self._run_steps(self._create_take_lane_audio_clip(params),
+                                            response_queue)
+                            return
+                        elif command_type == "set_take_lane_clip_bounds":
+                            self._run_steps(self._set_take_lane_clip_bounds(params),
                                             response_queue)
                             return
                         elif command_type == "set_take_lane_name":
@@ -4519,6 +4523,8 @@ class AbletonMCP(ControlSurface):
         """Create from disk, apply loop range before markers, then verify after Live ticks.
 
         Marker units follow the imported clip: beats when warped, seconds otherwise.
+        position is where start_marker lands in song beats, not the file start: e.g.
+        position=16, start_marker=4, end_marker=8 places that window at beat 16.
         The imported clip first spans the whole file from ``position`` and would replace
         lane clips it overlaps, so a lane with a clip ending after ``position`` is refused.
         A failure after creation is reported without deleting: Track.delete_clip on a take
@@ -4578,6 +4584,127 @@ class AbletonMCP(ControlSurface):
                                "clip left in place, inspect get_take_lanes")
         return {"track_index": params["track_index"], "lane_index": index,
                "clip": self._take_lane_clip_info(clip, matches[0])}
+
+    @staticmethod
+    def _shared_range(old, new):
+        """The (start, end) two windows' loop ranges have in common, or None."""
+        start = max(old["loop_start"], new["loop_start"])
+        end = min(old["loop_end"], new["loop_end"])
+        return (start, end) if end - start > CLIP_TIME_TOLERANCE else None
+
+    def _slide_window(self, clip, window):
+        """Apply a window without the clip outgrowing the longer of the old and new ones.
+
+        A step generator. _apply_windows widens before it narrows, so a window that
+        slides goes through the part both windows share. Windows that share nothing
+        briefly span both.
+        """
+        current = {"loop_start": clip.loop_start, "loop_end": clip.loop_end}
+        shared = self._shared_range(current, window)
+        if shared and shared not in ((current["loop_start"], current["loop_end"]),
+                                     (window["loop_start"], window["loop_end"])):
+            start, end = shared
+            for step in self._apply_windows([(clip, {
+                    "loop_start": start, "loop_end": end,
+                    "start_marker": start, "end_marker": end})]):
+                yield step
+        for step in self._apply_windows([(clip, window)]):
+            yield step
+
+    def _set_take_lane_clip_bounds(self, params):
+        """Edit a take's window, checking safety before writes and after Live ticks."""
+        track = self._creation_take_lane_track(params)
+        lane_index, clip_index = params.get("lane_index"), params.get("clip_index")
+        lanes = list(track.take_lanes)
+        if (isinstance(lane_index, bool) or not isinstance(lane_index, int)
+                or not 0 <= lane_index < len(lanes)):
+            raise IndexError("Take lane index out of range")
+        lane = lanes[lane_index]
+        clips = list(lane.arrangement_clips)
+        if (isinstance(clip_index, bool) or not isinstance(clip_index, int)
+                or not 0 <= clip_index < len(clips)):
+            raise IndexError("Take-lane clip index out of range")
+        if (self._safe_attr(self._song, "record_mode", False)
+                and self._safe_attr(self._song, "is_playing", False)):
+            raise RuntimeError("Live is recording in the Arrangement; stop recording first")
+        clip = clips[clip_index]
+        if params.get("start_marker") is None and params.get("end_marker") is None:
+            raise ValueError("Give start_marker, end_marker or both")
+        before = self._clip_snapshot(clip)
+        start = (before["start_marker"] if params.get("start_marker") is None
+                 else self._finite_beat(params, "start_marker"))
+        end = (before["end_marker"] if params.get("end_marker") is None
+               else self._finite_beat(params, "end_marker"))
+        if end <= start:
+            raise ValueError("end_marker must be after start_marker")
+        if clip.is_audio_clip and start < 0:
+            raise ValueError("Audio start_marker must not be negative")
+        left, old_right = clip.start_time, clip.end_time
+        comparable = self._length_comparable(before)
+        window = {"start_marker": start, "end_marker": end,
+                  "loop_start": before["loop_start"] if before["looping"] else start,
+                  "loop_end": before["loop_end"] if before["looping"] else end}
+        old_span = before["loop_end"] - before["loop_start"]
+        new_span = window["loop_end"] - window["loop_start"]
+        spans = [(new_span, "")]
+        if self._shared_range(before, window) is None:
+            spans.append((max(before["loop_end"], window["loop_end"])
+                          - min(before["loop_start"], window["loop_start"]),
+                          " while the clip moves there, because the old and new windows do not "
+                          "overlap; go there in two or more overlapping steps, or use a lane of "
+                          "its own"))
+        # The present span keeps its place in the song, so only added clip time moves the
+        # right edge. Tempo automation there is unknown: allow for Live's fastest tempo.
+        beats_per_unit = 1.0 if comparable else MAX_TEMPO_BPM / 60.0
+        for span, reason in spans:
+            if span <= old_span:
+                continue
+            right = old_right + (span - old_span) * beats_per_unit
+            if right >= MAX_ARRANGEMENT_TIME:
+                raise ValueError("The new window would end outside the song" + reason)
+            if any(other != clip and other.start_time >= left
+                   and round(right - other.start_time, 6) > 0 for other in clips):
+                raise ValueError("The new window would overlap the next clip in this take lane"
+                                 + reason)
+        others = [(other, self._clip_snapshot(other), other.start_time)
+                  for other in clips if other != clip]
+        expected = dict(before, **window)
+        expected["length"] = before["length"] + new_span - old_span
+        keys = sorted(key for key in expected if key != "length" or comparable)
+        try:
+            for step in self._slide_window(clip, window):
+                yield step
+            after_clips = list(lane.arrangement_clips)
+            wrong = self._snapshot_mismatches(expected, self._clip_snapshot(clip), keys)
+            if abs(clip.start_time - left) > CLIP_TIME_TOLERANCE:
+                wrong.append("clip left edge moved")
+            if after_clips != clips:
+                wrong.append("lane clip identities or order changed")
+            for other, snapshot, other_start in others:
+                other_keys = sorted(key for key in snapshot
+                                    if key != "length" or self._length_comparable(snapshot))
+                if (self._snapshot_mismatches(snapshot, self._clip_snapshot(other), other_keys)
+                        or abs(other.start_time - other_start) > CLIP_TIME_TOLERANCE):
+                    wrong.append("another clip in the lane changed")
+            if wrong:
+                raise RuntimeError("read-back failed: " + "; ".join(wrong))
+        except Exception as error:
+            try:
+                yield
+                for step in self._slide_window(clip, before):
+                    yield step
+                restored = self._snapshot_mismatches(before, self._clip_snapshot(clip), keys)
+                if restored or abs(clip.start_time - left) > CLIP_TIME_TOLERANCE:
+                    raise RuntimeError("original clip state did not read back")
+            except Exception as rollback:
+                raise RuntimeError("Take-lane bounds edit failed ({0}); restoring the old "
+                                   "window also failed ({1}); inspect the lane".format(error, rollback))
+            raise RuntimeError("Take-lane bounds edit failed ({0}); old markers and loop "
+                               "range restored; inspect the lane".format(error))
+        return {"track_index": params["track_index"], "lane_index": lane_index,
+                "clip": self._take_lane_clip_info(clip, clip_index),
+                "previous": {key: before[key] for key in
+                             ("start_marker", "end_marker", "loop_start", "loop_end")}}
 
     def _set_take_lane_name(self, params):
         """Rename one take lane, and nothing else (the name is all this command can change).

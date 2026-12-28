@@ -396,7 +396,7 @@ uv run --extra test python -m pytest -q --cov
 
 ### 🚀 Next Steps:
 1. **[Watch the Demo Video](#capabilities-demonstration)** - See the amazing possibilities
-2. **[Browse the Tool Reference](README.md#tool-reference)** - See all 100 available MCP tools
+2. **[Browse the Tool Reference](README.md#tool-reference)** - See all 101 available MCP tools
 3. **[Join the Upstream Community](https://patreon.com/uisato)** - Share your creations
 
 ---

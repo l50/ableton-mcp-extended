@@ -342,10 +342,11 @@ def test_newest_legacy_script_only_may_lack_its_last_step(live, caplog):
     with caplog.at_level(logging.INFO):
         connection.get_ableton_connection()
     (text,) = _warnings(caplog)
-    assert "These tools will not work" not in text
+    assert "These tools will not work: set_take_lane_clip_bounds." in text
     assert ("These may not work: back_to_arrangement, create_take_lane_audio_clip, "
             "insert_take_lane.") in text
     assert remote_script_compat.refusal("back_to_arrangement") is None
+    assert "needs a newer" in remote_script_compat.refusal("set_take_lane_clip_bounds")
 
 
 def test_probe_error_reply_counts_as_known_and_reopens_the_socket(live):

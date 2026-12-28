@@ -65,6 +65,7 @@ TOOL_COMMANDS: dict[str, tuple[str, ...]] = {
     "create_cue_point": ("get_session_info", "create_cue_point"),
     "create_midi_track": ("create_midi_track",),
     "create_take_lane_audio_clip": ("create_take_lane_audio_clip",),
+    "set_take_lane_clip_bounds": ("set_take_lane_clip_bounds",),
     "cut_time": ("get_recording_status", "get_arrangement_info", "get_cue_points", "set_song_time"),
     "delete_arrangement_clip": ("delete_arrangement_clip",),
     "delete_cue_point": ("get_session_info", "delete_cue_point"),
