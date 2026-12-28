@@ -314,7 +314,7 @@ def test_freeze_tool_names_itself_for_unknown_commands():
         ("get_selected_track", {"duplicate_track"}),
         ("get_set_tracks", {"comp_take_lane_region"}),
         ("get_clip_warp_markers", {"back_to_arrangement", "insert_take_lane",
-                                   "create_take_lane_audio_clip"}),
+                                   "create_take_lane_audio_clip", "set_take_lane_clip_bounds"}),
     ],
 )
 def test_legacy_script_is_placed_in_history(live, probe, uncertain):
@@ -344,7 +344,7 @@ def test_newest_legacy_script_only_may_lack_its_last_step(live, caplog):
     (text,) = _warnings(caplog)
     assert "These tools will not work" not in text
     assert ("These may not work: back_to_arrangement, create_take_lane_audio_clip, "
-            "insert_take_lane.") in text
+            "insert_take_lane, set_take_lane_clip_bounds.") in text
     assert remote_script_compat.refusal("back_to_arrangement") is None
 
 

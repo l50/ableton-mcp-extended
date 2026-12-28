@@ -84,6 +84,7 @@ MODIFYING_COMMANDS = (
     "sample_automation",
     "insert_take_lane",
     "create_take_lane_audio_clip",
+    "set_take_lane_clip_bounds",
     "set_take_lane_name",
     "comp_take_lane_region",
     "load_set_track",

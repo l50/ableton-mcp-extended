@@ -154,8 +154,10 @@ def create_take_lane_audio_clip(
     """Place audio from a file on an existing take lane through the Live API.
 
     Track and lane indices are 1-based, as list_take_lanes reports them.
-    file_path must exist on the machine running Live. position is in song
-    beats; markers are in beats for warped audio, seconds for unwarped audio,
+    file_path must exist on the machine running Live. position is the song
+    beat where the window's start (start_marker) lands, not the file's start.
+    For example, position=16, start_marker=4, end_marker=8 places that window
+    at beat 16. Markers are in beats for warped audio, seconds for unwarped audio,
     following the imported file's warp state. end_marker must be after
     start_marker. Looping is disabled and the loop range is set before markers.
     The position, markers and name are read back after Live applies them.
@@ -185,6 +187,45 @@ def create_take_lane_audio_clip(
             "start_marker must be nonnegative and end_marker must be after start_marker"
         )
     return _send("create_take_lane_audio_clip", params)
+
+
+@ableton_tool("setting take-lane clip bounds")
+def set_take_lane_clip_bounds(
+    ctx: Context,
+    track_index: int,
+    lane_index: int,
+    clip_index: int,
+    start_marker: float | None = None,
+    end_marker: float | None = None,
+) -> str:
+    """Change an existing take-lane clip's source window in place.
+
+    All indices are 1-based, as list_take_lanes reports them. Supply either
+    marker or both, in beats for MIDI and warped audio, seconds for unwarped
+    audio. The clip's left edge stays at the same song beat. A looped clip
+    keeps its looping and loop range; an unlooped clip's length follows its
+    window. Returns {track_index, lane_index, clip, previous}, with clip in
+    list_take_lanes format and previous holding the old markers and loop range.
+
+    Bad indices, no markers, a nonfinite or inverted window, a negative audio
+    start, Arrangement recording, and a window that would overlap the next
+    clip (including during Live's intermediate edits) are refused before any
+    change. Markers, left edge and all other clips in the lane are read back;
+    a failed edit restores the old window and reports an error.
+    """
+    params = {
+        "track_index": _index(track_index, "track_index"),
+        "lane_index": _index(lane_index, "lane_index"),
+        "clip_index": _index(clip_index, "clip_index"),
+    }
+    for key, value in (("start_marker", start_marker), ("end_marker", end_marker)):
+        if value is not None:
+            params[key] = _beats(value, key)
+    if start_marker is None and end_marker is None:
+        raise ValueError("Give start_marker, end_marker or both")
+    if start_marker is not None and end_marker is not None and end_marker <= start_marker:
+        raise ValueError("end_marker must be after start_marker")
+    return _send("set_take_lane_clip_bounds", params)
 
 
 def _run(action: str, call: Callable[..., dict[str, Any]], *args: Any) -> str:

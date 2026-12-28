@@ -1,0 +1,184 @@
+"""Bounds edits against tick-delayed Live fakes; no socket or UI access."""
+import copy
+import json
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from tests.unit.test_remote_script_arrangement_edit import AbletonMCP, LiveClip, committing_schedule
+from tests.unit.test_take_lanes import Lane
+
+
+@pytest.fixture(params=["warped", "unwarped", "midi"])
+def target(request):
+    kind = request.param
+    clip = LiveClip("Target", start_time=16., length=8., midi=kind == "midi",
+                    warping=kind != "unwarped",
+                    loop=(2., 6.) if kind == "unwarped" else (2., 10.))
+    neighbour = LiveClip("Neighbour", start_time=40., length=4.)
+    main, other_lane = LiveClip("Main"), LiveClip("Other lane")
+    lane = Lane("Edit", [clip, neighbour])
+    track = SimpleNamespace(name="Scratch", take_lanes=[lane, Lane("Keep", [other_lane])],
+                            arrangement_clips=[main])
+    script = AbletonMCP.__new__(AbletonMCP)
+    script._song = SimpleNamespace(tracks=[track], return_tracks=[], tempo=120.,
+                                   record_mode=False, is_playing=False)
+    script.log_message = MagicMock()
+    script.schedule_message = committing_schedule(clip, neighbour)
+    return SimpleNamespace(script=script, clip=clip, neighbour=neighbour, lane=lane,
+                           main=main, other_lane=other_lane, kind=kind)
+
+
+def command(target, **changes):
+    params = dict(track_index=0, lane_index=0, clip_index=0)
+    params.update(changes)
+    return target.script._process_command({"type": "set_take_lane_clip_bounds", "params": params})
+
+
+@pytest.mark.parametrize("marker,delta", [("start_marker", 1.), ("start_marker", -1.),
+                                        ("end_marker", -1.), ("end_marker", 1.)])
+def test_narrow_and_widen_both_ends(target, marker, delta):
+    before = {key: getattr(target.clip, key) for key in ("start_marker", "end_marker",
+                                                       "loop_start", "loop_end")}
+    bystanders = copy.deepcopy([c.__dict__ for c in (target.main, target.other_lane, target.neighbour)])
+    value = before[marker] + delta
+    result = command(target, **{marker: value})
+    assert result["status"] == "success", result
+    reply = result["result"]
+    assert reply["previous"] == before
+    assert reply["clip"] == target.script._list_take_lanes({"track_index": 0})["take_lanes"][0]["clips"][0]
+    assert reply["clip"][marker] == value
+    assert reply["clip"]["start"] == 16.
+    # At 120 BPM one second of unwarped audio spans two song beats.
+    expected_length = 8. + delta * (-1 if marker == "start_marker" else 1) * (
+        2 if target.kind == "unwarped" else 1)
+    assert reply["clip"]["end"] == 16. + expected_length
+    assert not target.clip.looping
+    assert [c.__dict__ for c in (target.main, target.other_lane, target.neighbour)] == bystanders
+
+
+@pytest.mark.parametrize("changes", [{}, {"track_index": -1, "end_marker": 6.},
+    {"track_index": 1, "end_marker": 6.}, {"track_index": True, "end_marker": 6.},
+    {"lane_index": -1, "end_marker": 6.}, {"lane_index": 2, "end_marker": 6.},
+    {"lane_index": 0.5, "end_marker": 6.}, {"clip_index": -1, "end_marker": 6.},
+    {"clip_index": 2, "end_marker": 6.}, {"clip_index": True, "end_marker": 6.},
+    {"start_marker": 7., "end_marker": 6.}, {"start_marker": 6., "end_marker": 6.},
+    {"end_marker": float("inf")}, {"start_marker": float("nan")}, {"end_marker": True}])
+def test_invalid_request_has_no_writes(target, changes):
+    before = copy.deepcopy([c.__dict__ for c in target.lane.arrangement_clips])
+    result = command(target, **changes)
+    assert result["status"] == "error", result
+    assert [c.__dict__ for c in target.lane.arrangement_clips] == before
+
+
+def test_negative_start_only_allowed_for_midi(target):
+    reply = command(target, start_marker=-1.)
+    assert reply["status"] == ("success" if target.kind == "midi" else "error"), reply
+
+
+def test_recording_refused_before_writes(target):
+    target.script._song.record_mode = target.script._song.is_playing = True
+    before = copy.deepcopy(target.clip.__dict__)
+    result = command(target, start_marker=3.)
+    assert result["status"] == "error"
+    assert "recording" in result["message"]
+    assert target.clip.__dict__ == before
+
+
+def test_playing_is_allowed(target):
+    target.script._song.is_playing = True
+    assert command(target, start_marker=3.)["status"] == "success"
+
+
+def test_overlapping_window_refused_in_song_beats(target):
+    target.neighbour.start_time = 25.
+    before = copy.deepcopy([c.__dict__ for c in target.lane.arrangement_clips])
+    # Unwarped: 5 seconds = 10 beats, whose right edge at 26 hits the neighbour.
+    result = command(target, end_marker=7. if target.kind == "unwarped" else 12.)
+    assert result["status"] == "error", result
+    assert "overlap" in result["message"]
+    assert [c.__dict__ for c in target.lane.arrangement_clips] == before
+
+
+def test_intermediate_overlap_also_refused(target):
+    target.neighbour.start_time = 25.
+    result = command(target, start_marker=4., end_marker=8. if target.kind == "unwarped" else 12.)
+    assert result["status"] == "error", result
+    assert "intermediate" in result["message"]
+
+
+def test_touching_neighbour_is_allowed(target):
+    target.neighbour.start_time = 26.
+    assert command(target, end_marker=7. if target.kind == "unwarped" else 12.)["status"] == "success"
+
+
+def test_looped_clip_keeps_loop_range_and_length(target):
+    target.clip.looping = True
+    target.clip.commit()
+    before = (target.clip.loop_start, target.clip.loop_end, target.clip.end_time)
+    assert command(target, start_marker=1., end_marker=12.)["status"] == "success"
+    assert target.clip.looping
+    assert (target.clip.loop_start, target.clip.loop_end, target.clip.end_time) == before
+
+
+@pytest.mark.parametrize("failure", ["marker", "exception", "neighbour", "left", "removed"])
+def test_failed_readback_or_setter_rolls_back(target, failure):
+    original = target.script._apply_windows
+    calls = []
+    before = copy.deepcopy(target.clip.__dict__)
+
+    def fail_once(windows):
+        calls.append(True)
+        yield from original(windows)
+        if len(calls) == 1:
+            if failure == "marker":
+                target.clip.start_marker = 2.5
+                target.clip.commit()
+            elif failure == "exception":
+                raise RuntimeError("setter refused")
+            elif failure == "neighbour":
+                target.neighbour.name = "Changed"
+            elif failure == "left":
+                target.clip.start_time = 17.
+            else:
+                target.lane.arrangement_clips.pop()
+
+    target.script._apply_windows = fail_once
+    result = command(target, start_marker=3.)
+    assert result["status"] == "error", result
+    assert len(calls) == 2  # Old window is applied on every failure path.
+    if failure == "left":
+        assert "restoring the old window also failed" in result["message"]
+    else:
+        assert "old markers and loop range restored" in result["message"]
+        assert target.clip.__dict__ == before
+
+
+def test_tool_translates_request_and_reply_indices(monkeypatch):
+    from MCP_Server import connection
+    from MCP_Server.tools import take_lanes
+    conn = MagicMock()
+    conn.send_command.return_value = {"track_index": 1, "lane_index": 2,
+        "clip": {"clip_index": 3, "start_marker": 2.}, "previous": {"start_marker": 1.}}
+    monkeypatch.setattr(connection, "get_ableton_connection", lambda: conn)
+    result = json.loads(take_lanes.set_take_lane_clip_bounds(None, 2, 3, 4, end_marker=8.))
+    conn.send_command.assert_called_once_with("set_take_lane_clip_bounds", {
+        "track_index": 1, "lane_index": 2, "clip_index": 3, "end_marker": 8.})
+    assert result == {"track_index": 2, "lane_index": 3, "clip": {"clip_index": 4,
+        "start_marker": 2.}, "previous": {"start_marker": 1.}}
+
+
+@pytest.mark.parametrize("changes", [{}, {"track_index": 0}, {"lane_index": True},
+    {"clip_index": 0}, {"start_marker": float("nan")}, {"end_marker": True},
+    {"start_marker": 8., "end_marker": 8.}])
+def test_tool_invalid_inputs_never_connect(monkeypatch, changes):
+    from MCP_Server import connection
+    from MCP_Server.tools import take_lanes
+    connect = MagicMock()
+    monkeypatch.setattr(connection, "get_ableton_connection", connect)
+    params = dict(track_index=1, lane_index=1, clip_index=1, end_marker=8.) if changes else dict(
+        track_index=1, lane_index=1, clip_index=1)
+    params.update(changes)
+    assert take_lanes.set_take_lane_clip_bounds(None, **params).startswith("Error ")
+    connect.assert_not_called()
