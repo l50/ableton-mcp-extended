@@ -16,7 +16,7 @@ def target(request):
     clip = LiveClip("Target", start_time=16., length=8., midi=kind == "midi",
                     warping=kind != "unwarped",
                     loop=(2., 6.) if kind == "unwarped" else (2., 10.))
-    neighbour = LiveClip("Neighbour", start_time=40., length=4.)
+    neighbour = LiveClip("Neighbour", start_time=200., length=4.)
     main, other_lane = LiveClip("Main"), LiveClip("Other lane")
     lane = Lane("Edit", [clip, neighbour])
     track = SimpleNamespace(name="Scratch", take_lanes=[lane, Lane("Keep", [other_lane])],
@@ -109,8 +109,53 @@ def test_intermediate_overlap_also_refused(target):
 
 
 def test_touching_neighbour_is_allowed(target):
-    target.neighbour.start_time = 26.
+    # For unwarped audio the safety bound reserves 5 seconds at 999 BPM.
+    target.neighbour.start_time = 99.25 if target.kind == "unwarped" else 26.
     assert command(target, end_marker=7. if target.kind == "unwarped" else 12.)["status"] == "success"
+
+
+@pytest.mark.parametrize("target", ["unwarped"], indirect=True)
+def test_playhead_tempo_does_not_control_clip_length_readback(target):
+    # Clip sits at 120 BPM (four seconds span eight beats), while the
+    # playhead is in a 60 BPM section. Five seconds must read back as ten
+    # beats at this clip, independently of the playhead's tempo.
+    target.script._song.tempo = 60.
+    result = command(target, end_marker=7.)
+    assert result["status"] == "success", result
+    assert result["result"]["clip"]["end"] == 26.
+    assert result["result"]["clip"]["start"] == 16.
+
+
+@pytest.mark.parametrize("target", ["unwarped"], indirect=True)
+def test_unwarped_overlap_reserves_fastest_tempo_despite_slow_playhead(target):
+    target.script._song.tempo = 60.
+    # Neither 60 BPM at the playhead nor 120 BPM over the present window
+    # predicts a collision at beat 80. But later tempo automation may play
+    # five seconds at 999 BPM, extending the right edge to beat 99.25.
+    target.neighbour.start_time = 80.
+    before = copy.deepcopy([c.__dict__ for c in target.lane.arrangement_clips])
+    result = command(target, end_marker=7.)
+    assert result["status"] == "error", result
+    assert "overlap" in result["message"]
+    assert [c.__dict__ for c in target.lane.arrangement_clips] == before
+
+
+@pytest.mark.parametrize("target", ["unwarped"], indirect=True)
+def test_unwarped_length_can_follow_tempo_automation_over_new_window(target):
+    # Change the observed right edge without changing the marker read-back.
+    # A different per-instance seconds-to-beats ratio models the new tempo
+    # map's integral while the shared fake keeps fixed marker semantics.
+    class TempoMappedClip(LiveClip):
+        @property
+        def end_time(self):
+            if self._committed["end_marker"] == 7.:
+                return 28.
+            return super().end_time
+
+    target.clip.__class__ = TempoMappedClip
+    result = command(target, end_marker=7.)
+    assert result["status"] == "success", result
+    assert result["result"]["clip"]["end"] == 28.
 
 
 def test_looped_clip_keeps_loop_range_and_length(target):

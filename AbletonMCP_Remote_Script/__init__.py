@@ -4576,8 +4576,14 @@ class AbletonMCP(ControlSurface):
         if clip.is_audio_clip and start < 0:
             raise ValueError("Audio start_marker must not be negative")
         left, old_right = clip.start_time, clip.end_time
-        # Unwarped markers are seconds, while the Arrangement uses quarter notes.
-        beats_per_unit = self._song.tempo / 60.0 if clip.is_audio_clip and not clip.warping else 1.0
+        # Song.tempo is the playhead tempo, which may differ from this clip's.
+        # Estimate from the clip itself; tempo automation can change the ratio
+        # over the new window, so reserve space at Live's fastest tempo below.
+        comparable = self._length_comparable(before)
+        beats_per_unit = (1.0 if comparable else before["length"] /
+                          (before["end_marker"] - before["start_marker"]))
+        reserved_beats_per_unit = (1.0 if comparable else
+                                   max(beats_per_unit, MAX_TEMPO_BPM / 60.0))
         window = {"start_marker": start, "end_marker": end,
                   "loop_start": before["loop_start"] if before["looping"] else start,
                   "loop_end": before["loop_end"] if before["looping"] else end}
@@ -4587,8 +4593,8 @@ class AbletonMCP(ControlSurface):
         widest_right = old_right if before["looping"] else max(
             right, left + (max(end, before["loop_end"], before["end_marker"])
                            - min(start, before["loop_start"], before["start_marker"]))
-            * beats_per_unit)
-        if right >= MAX_ARRANGEMENT_TIME:
+            * reserved_beats_per_unit)
+        if widest_right >= MAX_ARRANGEMENT_TIME:
             raise ValueError("The new window would end outside the song")
         for other in clips:
             if other != clip and other.start_time >= left and widest_right > old_right:
@@ -4599,17 +4605,20 @@ class AbletonMCP(ControlSurface):
                   for other in clips if other != clip]
         expected = dict(before, **window)
         expected["length"] = right - left
+        keys = sorted(key for key in expected if key != "length" or comparable)
         try:
             for step in self._apply_windows([(clip, window)]):
                 yield step
             after_clips = list(lane.arrangement_clips)
-            wrong = self._snapshot_mismatches(expected, self._clip_snapshot(clip), sorted(expected))
+            wrong = self._snapshot_mismatches(expected, self._clip_snapshot(clip), keys)
             if abs(clip.start_time - left) > CLIP_TIME_TOLERANCE:
                 wrong.append("clip left edge moved")
             if after_clips != clips:
                 wrong.append("lane clip identities or order changed")
             for other, snapshot, other_start in others:
-                if (self._snapshot_mismatches(snapshot, self._clip_snapshot(other), sorted(snapshot))
+                other_keys = sorted(key for key in snapshot
+                                    if key != "length" or self._length_comparable(snapshot))
+                if (self._snapshot_mismatches(snapshot, self._clip_snapshot(other), other_keys)
                         or abs(other.start_time - other_start) > CLIP_TIME_TOLERANCE):
                     wrong.append("another clip in the lane changed")
             if wrong:
@@ -4618,7 +4627,7 @@ class AbletonMCP(ControlSurface):
             try:
                 for step in self._apply_windows([(clip, before)]):
                     yield step
-                restored = self._snapshot_mismatches(before, self._clip_snapshot(clip), sorted(before))
+                restored = self._snapshot_mismatches(before, self._clip_snapshot(clip), keys)
                 if restored or abs(clip.start_time - left) > CLIP_TIME_TOLERANCE:
                     raise RuntimeError("original clip state did not read back")
             except Exception as rollback:
